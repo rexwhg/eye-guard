@@ -484,22 +484,278 @@ enum BreakResult { case finished, skipped, postponed }
 
 final class OverlayWindow: NSWindow {
     var onEscape: (() -> Void)?
+    var onSpace: (() -> Void)?
+    var onNextStep: (() -> Void)?
+    var onPrevStep: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onEscape?() } else { super.keyDown(with: event) }
+        switch event.keyCode {
+        case 53: onEscape?()    // Esc
+        case 49: onSpace?()     // Space
+        case 124: onNextStep?() // →
+        case 123: onPrevStep?() // ←
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+/// 矢量环形倒计时：使用 CAShapeLayer，仅在 1 Hz 跳秒时更新 strokeEnd，无每帧重绘
+final class RingProgressView: NSView {
+    private let trackLayer = CAShapeLayer()
+    private let progressLayer = CAShapeLayer()
+    private let clockLabel = NSTextField(labelWithString: "00:00")
+    private let captionLabel = NSTextField(labelWithString: "剩余时间")
+    private let accentColor: NSColor
+    private var currentProgress: CGFloat = 1.0
+    private var lastBounds: NSRect = .zero
+
+    init(accentColor: NSColor) {
+        self.accentColor = accentColor
+        super.init(frame: NSRect(x: 0, y: 0, width: 208, height: 208))
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+
+        trackLayer.fillColor = nil
+        trackLayer.lineWidth = 5
+        trackLayer.lineCap = .round
+
+        progressLayer.fillColor = nil
+        progressLayer.lineWidth = 5
+        progressLayer.lineCap = .round
+        progressLayer.strokeStart = 0
+        progressLayer.strokeEnd = 1
+
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(progressLayer)
+
+        clockLabel.font = .monospacedDigitSystemFont(ofSize: 46, weight: .light)
+        clockLabel.textColor = Palette.overlayPrimaryText
+        clockLabel.alignment = .center
+        clockLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        captionLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        captionLabel.textColor = Palette.overlayTertiaryText
+        captionLabel.alignment = .center
+        captionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(clockLabel)
+        addSubview(captionLabel)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 208),
+            heightAnchor.constraint(equalToConstant: 208),
+            clockLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            clockLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -8),
+            captionLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            captionLabel.topAnchor.constraint(equalTo: clockLabel.bottomAnchor, constant: 4),
+        ])
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("休息倒计时")
+        applyAppearanceColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        guard bounds != lastBounds else { return }
+        lastBounds = bounds
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = min(bounds.width, bounds.height) / 2 - 6
+        let path = CGMutablePath()
+        // 非翻转坐标系下，π/2 为 12 点钟方向，clockwise: true 为顺时针
+        path.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
+        trackLayer.frame = bounds
+        trackLayer.path = path
+        progressLayer.frame = bounds
+        progressLayer.path = path
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            trackLayer.strokeColor = Palette.overlayRingTrack.cgColor
+            progressLayer.strokeColor = accentColor.cgColor
+        }
+    }
+
+    func update(remaining: Double, total: Double, animated: Bool) {
+        let ratio = CGFloat(max(0, min(1, remaining / max(1, total))))
+        currentProgress = ratio
+        clockLabel.attributedStringValue = NSAttributedString(string: fmtClock(remaining), attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 46, weight: .light),
+            .foregroundColor: Palette.overlayPrimaryText,
+            .kern: 1.0,
+        ])
+        setAccessibilityValue("剩余 \(fmtDuration(max(0, Int(remaining.rounded()))))")
+
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.28)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        progressLayer.strokeEnd = ratio
+        CATransaction.commit()
+    }
+}
+
+/// 遮罩专用主次分明胶囊按钮（深浅色自适应 + 悬停微反馈）
+final class OverlayPillButton: NSButton {
+    enum Emphasis { case primary, secondary }
+
+    private let emphasis: Emphasis
+    private let labelText: String
+    private var hovered = false
+    private var hoverArea: NSTrackingArea?
+
+    init(title: String, emphasis: Emphasis, target: AnyObject?, action: Selector?) {
+        self.emphasis = emphasis
+        self.labelText = title
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .exterior
+        layer?.cornerRadius = 19
+        layer?.masksToBounds = true
+        setContentHuggingPriority(.required, for: .horizontal)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 38),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: emphasis == .primary ? 168 : 112),
+        ])
+        applyStyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = hoverArea { removeTrackingArea(area) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyStyle()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        applyStyle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
+    }
+
+    private func applyStyle() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let fg: NSColor
+            switch emphasis {
+            case .primary:
+                let baseBg = Palette.overlayPrimaryBtnBg
+                layer?.backgroundColor = (hovered ? baseBg.withAlphaComponent(1.0) : baseBg).cgColor
+                layer?.borderWidth = 0
+                fg = Palette.overlayPrimaryBtnFg
+            case .secondary:
+                let baseBg = Palette.overlaySecondaryBtnBg
+                layer?.backgroundColor = (hovered ? baseBg.withAlphaComponent(baseBg.alphaComponent + 0.06) : baseBg).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = Palette.overlaySecondaryBtnBorder.cgColor
+                fg = Palette.overlayPrimaryText.withAlphaComponent(hovered ? 0.96 : 0.80)
+            }
+
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            attributedTitle = NSAttributedString(string: labelText, attributes: [
+                .font: NSFont.systemFont(ofSize: 13.5, weight: emphasis == .primary ? .semibold : .medium),
+                .foregroundColor: fg,
+                .paragraphStyle: para,
+            ])
+        }
+    }
+}
+
+/// 遮罩背景画布：响应深浅色切换，自动刷新毛玻璃遮罩与拉伸卡片边框色
+final class OverlayCanvasView: NSView {
+    private let scrimLayerView = NSView()
+    weak var eyebrowPillView: NSView?
+    weak var stretchCardView: NSView?
+    weak var stepBadgeView: NSView?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let visual = NSVisualEffectView(frame: frameRect)
+        visual.material = .fullScreenUI
+        visual.blendingMode = .behindWindow
+        visual.state = .active
+        visual.autoresizingMask = [.width, .height]
+        addSubview(visual)
+
+        scrimLayerView.frame = frameRect
+        scrimLayerView.autoresizingMask = [.width, .height]
+        scrimLayerView.wantsLayer = true
+        addSubview(scrimLayerView)
+        refreshDynamicLayers()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshDynamicLayers()
+    }
+
+    func refreshDynamicLayers() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            scrimLayerView.layer?.backgroundColor = Palette.overlayScrim.cgColor
+            eyebrowPillView?.layer?.backgroundColor = Palette.overlayPillFill.cgColor
+            eyebrowPillView?.layer?.borderColor = Palette.overlayCardBorder.cgColor
+            stretchCardView?.layer?.backgroundColor = Palette.overlayCardFill.cgColor
+            stretchCardView?.layer?.borderColor = Palette.overlayCardBorder.cgColor
+            stepBadgeView?.layer?.backgroundColor = Palette.overlayPillFill.cgColor
+        }
     }
 }
 
 final class BreakOverlay {
+    private struct StepPanelRefs {
+        let contentContainer: NSView
+        let titleLabel: NSTextField
+        let badgeLabel: NSTextField
+        let detailLabel: NSTextField
+        let cardView: NSView
+    }
+
     private var windows: [OverlayWindow] = []
     private var timer: Timer?
     private var remaining: Double = 0
     private var total: Double = 1
     private var lastShownSecond = -1
-    private var countLabels: [NSTextField] = []
-    private var bars: [NSProgressIndicator] = []
-    private var stepTitles: [NSTextField] = []
-    private var stepDetails: [NSTextField] = []
+    private var rings: [RingProgressView] = []
+    private var stepPanels: [StepPanelRefs] = []
     private var stepIndex = 0
     private var stepElapsed = 0
     private var onFinish: ((BreakResult) -> Void)?
@@ -539,92 +795,298 @@ final class BreakOverlay {
         w.level = .screenSaver
         w.isOpaque = false
         w.hasShadow = false
-        w.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.10, alpha: 0.97)
+        w.backgroundColor = .clear
+        w.alphaValue = 0
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         w.onEscape = { [weak self] in self?.finish(.skipped) }
-
-        let root = NSView(frame: f)
-
-        let head = NSTextField(labelWithString: kind == .micro ? "放松眼睛" : "起来动一下")
-        head.font = .systemFont(ofSize: 58, weight: .light)
-        head.textColor = .white
-        head.alignment = .center
-        head.frame = NSRect(x: 0, y: f.height * 0.66, width: f.width, height: 76)
-
-        let sub = NSTextField(labelWithString: subtitle)
-        sub.font = .systemFont(ofSize: 19)
-        sub.textColor = NSColor(white: 0.70, alpha: 1)
-        sub.alignment = .center
-        sub.frame = NSRect(x: 0, y: f.height * 0.66 - 34, width: f.width, height: 26)
-
-        let count = NSTextField(labelWithString: fmtClock(remaining))
-        count.font = .monospacedDigitSystemFont(ofSize: 88, weight: .thin)
-        count.textColor = NSColor(calibratedRed: 0.42, green: 0.88, blue: 0.76, alpha: 1)
-        count.alignment = .center
-        count.frame = NSRect(x: 0, y: f.height * 0.46, width: f.width, height: 110)
-        countLabels.append(count)
-
-        let p = NSProgressIndicator(frame: NSRect(x: f.width * 0.30, y: f.height * 0.44,
-                                                  width: f.width * 0.40, height: 6))
-        p.style = .bar
-        p.isIndeterminate = false
-        p.minValue = 0
-        p.maxValue = total
-        p.doubleValue = remaining
-        p.controlSize = .small
-        bars.append(p)
-
-        root.addSubview(head)
-        root.addSubview(sub)
-        root.addSubview(count)
-        root.addSubview(p)
-
-        if kind == .rest, let s = Optional(StepsStore.shared.step(0)) {
-            let st = NSTextField(labelWithString: s.title)
-            st.font = .systemFont(ofSize: 26, weight: .medium)
-            st.textColor = NSColor(calibratedRed: 1.0, green: 0.79, blue: 0.32, alpha: 1)
-            st.alignment = .center
-            st.frame = NSRect(x: f.width * 0.1, y: f.height * 0.30, width: f.width * 0.8, height: 34)
-            stepTitles.append(st)
-
-            let sd = NSTextField(labelWithString: s.detail)
-            sd.font = .systemFont(ofSize: 17)
-            sd.textColor = NSColor(white: 0.82, alpha: 1)
-            sd.alignment = .center
-            sd.lineBreakMode = .byWordWrapping
-            sd.maximumNumberOfLines = 3
-            sd.frame = NSRect(x: f.width * 0.15, y: f.height * 0.30 - 74, width: f.width * 0.7, height: 66)
-            stepDetails.append(sd)
-
-            root.addSubview(st)
-            root.addSubview(sd)
+        w.onSpace = { [weak self] in
+            guard let self else { return }
+            self.finish(self.kind == .rest ? .postponed : .skipped)
+        }
+        if kind == .rest {
+            w.onNextStep = { [weak self] in self?.advanceStep(by: 1) }
+            w.onPrevStep = { [weak self] in self?.advanceStep(by: -1) }
         }
 
+        let canvas = OverlayCanvasView(frame: NSRect(origin: .zero, size: f.size))
+        canvas.setAccessibilityElement(false)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        canvas.addSubview(stack)
+
+        let accent = kind == .micro ? Palette.microAccent : Palette.restAccent
+
+        // 顶部柔和标签胶囊
+        let eyebrowPill = NSView()
+        eyebrowPill.translatesAutoresizingMaskIntoConstraints = false
+        eyebrowPill.wantsLayer = true
+        eyebrowPill.layer?.cornerRadius = 13
+        eyebrowPill.layer?.borderWidth = 1
+        canvas.eyebrowPillView = eyebrowPill
+
+        let eyebrowIcon = NSImageView()
+        eyebrowIcon.translatesAutoresizingMaskIntoConstraints = false
+        eyebrowIcon.image = Palette.sfSymbol(kind == .micro ? "eye" : "figure.walk", size: 12, weight: .medium, color: accent)
+
+        let eyebrowText = NSTextField(labelWithString: "")
+        eyebrowText.translatesAutoresizingMaskIntoConstraints = false
+        eyebrowText.attributedStringValue = NSAttributedString(
+            string: kind == .micro ? "短休 · 远眺放松" : "长休 · 起身拉伸",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: Palette.overlaySecondaryText,
+                .kern: 1.0,
+            ]
+        )
+
+        eyebrowPill.addSubview(eyebrowIcon)
+        eyebrowPill.addSubview(eyebrowText)
+        NSLayoutConstraint.activate([
+            eyebrowPill.heightAnchor.constraint(equalToConstant: 26),
+            eyebrowIcon.leadingAnchor.constraint(equalTo: eyebrowPill.leadingAnchor, constant: 12),
+            eyebrowIcon.centerYAnchor.constraint(equalTo: eyebrowPill.centerYAnchor),
+            eyebrowText.leadingAnchor.constraint(equalTo: eyebrowIcon.trailingAnchor, constant: 6),
+            eyebrowText.trailingAnchor.constraint(equalTo: eyebrowPill.trailingAnchor, constant: -13),
+            eyebrowText.centerYAnchor.constraint(equalTo: eyebrowPill.centerYAnchor),
+        ])
+        stack.addArrangedSubview(eyebrowPill)
+        stack.setCustomSpacing(18, after: eyebrowPill)
+
+        // 主标题
+        let head = NSTextField(labelWithString: "")
+        head.translatesAutoresizingMaskIntoConstraints = false
+        head.alignment = .center
+        head.attributedStringValue = NSAttributedString(
+            string: kind == .micro ? "放松眼睛" : "起来动一下",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 42, weight: .semibold),
+                .foregroundColor: Palette.overlayPrimaryText,
+                .kern: -0.6,
+            ]
+        )
+        head.setAccessibilityLabel(kind == .micro ? "短休提醒：放松眼睛" : "长休提醒：起来动一下")
+        stack.addArrangedSubview(head)
+        stack.setCustomSpacing(10, after: head)
+
+        // 副标题
+        let sub = NSTextField(labelWithString: subtitle)
+        sub.translatesAutoresizingMaskIntoConstraints = false
+        sub.font = .systemFont(ofSize: 16, weight: .regular)
+        sub.textColor = Palette.overlaySecondaryText
+        sub.alignment = .center
+        sub.lineBreakMode = .byWordWrapping
+        sub.maximumNumberOfLines = 2
+        stack.addArrangedSubview(sub)
+        stack.setCustomSpacing(34, after: sub)
+
+        // 环形倒计时进度
+        let ring = RingProgressView(accentColor: accent)
+        ring.update(remaining: remaining, total: total, animated: false)
+        rings.append(ring)
+        stack.addArrangedSubview(ring)
+
+        // 长休拉伸卡片
+        if kind == .rest {
+            stack.setCustomSpacing(32, after: ring)
+            let card = buildStretchCard(canvas: canvas)
+            stack.addArrangedSubview(card)
+            stack.setCustomSpacing(28, after: card)
+        } else {
+            stack.setCustomSpacing(38, after: ring)
+        }
+
+        // 操作按钮（仅主屏展示，主次分明）
         if primary {
-            let skip = NSButton(title: "跳过（Esc）", target: self, action: #selector(skipTapped))
-            skip.bezelStyle = .rounded
-            skip.font = .systemFont(ofSize: 14)
-            skip.frame = NSRect(x: f.width / 2 - 190, y: 76, width: 150, height: 32)
-            root.addSubview(skip)
+            let btnRow = NSStackView()
+            btnRow.orientation = .horizontal
+            btnRow.alignment = .centerY
+            btnRow.spacing = 14
+            btnRow.translatesAutoresizingMaskIntoConstraints = false
+
+            let skip = OverlayPillButton(
+                title: "跳过",
+                emphasis: .secondary,
+                target: self,
+                action: #selector(skipTapped)
+            )
+            skip.setAccessibilityLabel("跳过本次休息")
+            skip.setAccessibilityHelp("按 Esc 键可直接跳过")
+            btnRow.addArrangedSubview(skip)
 
             if kind == .rest {
-                let later = NSButton(title: "5 分钟后再提醒", target: self, action: #selector(postponeTapped))
-                later.bezelStyle = .rounded
-                later.font = .systemFont(ofSize: 14)
-                later.frame = NSRect(x: f.width / 2 + 40, y: 76, width: 150, height: 32)
-                root.addSubview(later)
+                let later = OverlayPillButton(
+                    title: "5 分钟后再提醒",
+                    emphasis: .primary,
+                    target: self,
+                    action: #selector(postponeTapped)
+                )
+                later.setAccessibilityLabel("5 分钟后再提醒")
+                later.setAccessibilityHelp("按空格键可延后 5 分钟再提醒")
+                btnRow.addArrangedSubview(later)
             }
+
+            stack.addArrangedSubview(btnRow)
+            stack.setCustomSpacing(14, after: btnRow)
+
+            let hint = NSTextField(labelWithString: kind == .rest
+                ? "空格 延后 5 分钟  ·  Esc 跳过  ·  ← / → 切换拉伸"
+                : "Esc 或空格跳过")
+            hint.translatesAutoresizingMaskIntoConstraints = false
+            hint.font = .systemFont(ofSize: 12, weight: .regular)
+            hint.textColor = Palette.overlayTertiaryText
+            hint.alignment = .center
+            stack.addArrangedSubview(hint)
         }
 
-        w.contentView = root
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: canvas.centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: min(620, f.width - 80)),
+        ])
+
+        canvas.refreshDynamicLayers()
+        w.contentView = canvas
         w.orderFrontRegardless()
         if primary {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-        } else {
-            w.orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            w.animator().alphaValue = 1
         }
         windows.append(w)
+    }
+
+    private func buildStretchCard(canvas: OverlayCanvasView) -> NSView {
+        let store = StepsStore.shared
+        let totalSteps = max(1, store.steps.count)
+        let current = store.step(0)
+
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 16
+        card.layer?.borderWidth = 1
+        canvas.stretchCardView = card
+
+        let content = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.wantsLayer = true
+        card.addSubview(content)
+
+        let titleLabel = NSTextField(labelWithString: current.title)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 19, weight: .semibold)
+        titleLabel.textColor = Palette.restAccent
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        let badgePill = NSView()
+        badgePill.translatesAutoresizingMaskIntoConstraints = false
+        badgePill.wantsLayer = true
+        badgePill.layer?.cornerRadius = 10
+        canvas.stepBadgeView = badgePill
+
+        let badgeLabel = NSTextField(labelWithString: "第 1 / 共 \(totalSteps) 条")
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        badgeLabel.textColor = Palette.overlaySecondaryText
+        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        badgePill.addSubview(badgeLabel)
+
+        let detailLabel = NSTextField(wrappingLabelWithString: current.detail)
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        detailLabel.maximumNumberOfLines = 4
+        detailLabel.lineBreakMode = .byWordWrapping
+        detailLabel.attributedStringValue = formattedStepDetail(current.detail)
+
+        content.addSubview(titleLabel)
+        content.addSubview(badgePill)
+        content.addSubview(detailLabel)
+
+        NSLayoutConstraint.activate([
+            card.widthAnchor.constraint(equalToConstant: 520),
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+
+            titleLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            titleLabel.topAnchor.constraint(equalTo: content.topAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgePill.leadingAnchor, constant: -12),
+
+            badgePill.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            badgePill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            badgePill.heightAnchor.constraint(equalToConstant: 22),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor, constant: 9),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: -9),
+            badgeLabel.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
+
+            detailLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
+            detailLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
+        card.setAccessibilityElement(true)
+        card.setAccessibilityRole(.group)
+        card.setAccessibilityLabel("拉伸指令，第 1 条，共 \(totalSteps) 条")
+        card.setAccessibilityValue("\(current.title)：\(current.detail)")
+
+        stepPanels.append(StepPanelRefs(
+            contentContainer: content,
+            titleLabel: titleLabel,
+            badgeLabel: badgeLabel,
+            detailLabel: detailLabel,
+            cardView: card
+        ))
+        return card
+    }
+
+    private func formattedStepDetail(_ text: String) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 5
+        para.alignment = .left
+        return NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 15, weight: .regular),
+            .foregroundColor: Palette.overlayPrimaryText.withAlphaComponent(0.86),
+            .paragraphStyle: para,
+        ])
+    }
+
+    private func advanceStep(by delta: Int) {
+        let totalSteps = max(1, StepsStore.shared.steps.count)
+        guard totalSteps > 1 else { return }
+        stepElapsed = 0
+        stepIndex = (stepIndex + delta % totalSteps + totalSteps) % totalSteps
+        let s = StepsStore.shared.step(stepIndex)
+        let num = stepIndex + 1
+
+        for panel in stepPanels {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.contentContainer.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                guard let self else { return }
+                panel.titleLabel.stringValue = s.title
+                panel.badgeLabel.stringValue = "第 \(num) / 共 \(totalSteps) 条"
+                panel.detailLabel.attributedStringValue = self.formattedStepDetail(s.detail)
+                panel.cardView.setAccessibilityLabel("拉伸指令，第 \(num) 条，共 \(totalSteps) 条")
+                panel.cardView.setAccessibilityValue("\(s.title)：\(s.detail)")
+
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.contentContainer.animator().alphaValue = 1
+                }
+            })
+        }
     }
 
     private func tick() {
@@ -632,19 +1094,13 @@ final class BreakOverlay {
         let sec = Int(max(0, remaining))
         if sec != lastShownSecond {
             lastShownSecond = sec
-            let text = fmtClock(remaining)
-            for l in countLabels { l.stringValue = text }
-            for b in bars { b.doubleValue = max(0, remaining) }
+            for ring in rings { ring.update(remaining: remaining, total: total, animated: true) }
         }
 
         if kind == .rest {
             stepElapsed += 1
             if stepElapsed >= StepsStore.shared.duration(stepIndex) {
-                stepElapsed = 0
-                stepIndex += 1
-                let s = StepsStore.shared.step(stepIndex)
-                for t in stepTitles { t.stringValue = s.title }
-                for d in stepDetails { d.stringValue = s.detail }
+                advanceStep(by: 1)
             }
         }
 
@@ -657,15 +1113,22 @@ final class BreakOverlay {
     func finish(_ result: BreakResult) {
         guard !windows.isEmpty else { return }
         timer?.invalidate(); timer = nil
-        for w in windows { w.orderOut(nil) }
+        let closingWindows = windows
         windows.removeAll()
-        countLabels.removeAll()
-        bars.removeAll()
-        stepTitles.removeAll()
-        stepDetails.removeAll()
+        rings.removeAll()
+        stepPanels.removeAll()
+
         let cb = onFinish
         onFinish = nil
         cb?(result)
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            for w in closingWindows { w.animator().alphaValue = 0 }
+        }, completionHandler: {
+            for w in closingWindows { w.orderOut(nil) }
+        })
     }
 }
 
