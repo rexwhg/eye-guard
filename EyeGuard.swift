@@ -23,16 +23,17 @@ struct Scheme {
 }
 
 let schemes: [Scheme] = [
-    Scheme(name: "20-20-20 经典（20 秒）", microMin: 20, microSec: 20, restMin: 45, restSec: 300),
-    Scheme(name: "20-20-20 · 一分钟版", microMin: 20, microSec: 50, restMin: 45, restSec: 300),
-    Scheme(name: "番茄 25 / 5", microMin: 25, microSec: 45, restMin: 25, restSec: 300),
-    Scheme(name: "45 / 5 久坐友好", microMin: 45, microSec: 50, restMin: 45, restSec: 300),
+    Scheme(name: "40 / 80 双档（推荐）", microMin: 40, microSec: 20, restMin: 80, restSec: 240),
+    Scheme(name: "20-20-20 经典", microMin: 20, microSec: 20, restMin: 45, restSec: 300),
+    Scheme(name: "番茄 25 / 5", microMin: 25, microSec: 45, restMin: 50, restSec: 300),
+    Scheme(name: "45 / 90 久坐友好", microMin: 45, microSec: 30, restMin: 90, restSec: 300),
     Scheme(name: "90 / 10 深度工作", microMin: 45, microSec: 50, restMin: 90, restSec: 600),
 ]
 
 // MARK: - 休息提示方式
 
 enum BreakStyle: String {
+    case edge      // 屏幕边缘微光 + 轻提示音（默认，最不侵入）
     case overlay   // 全屏遮罩（强制）
     case gentle    // 通知中心（温和，不抢屏）
     case mixed     // 短休通知 + 长休全屏
@@ -52,19 +53,19 @@ enum Settings {
         set { d.set(newValue, forKey: "restOn") }
     }
     static var microIntervalMin: Int {
-        get { d.object(forKey: "microIntervalMin") as? Int ?? 20 }
+        get { d.object(forKey: "microIntervalMin") as? Int ?? 40 }
         set { d.set(newValue, forKey: "microIntervalMin") }
     }
     static var microBreakSec: Int {
-        get { d.object(forKey: "microBreakSec") as? Int ?? 50 }
+        get { d.object(forKey: "microBreakSec") as? Int ?? 20 }
         set { d.set(newValue, forKey: "microBreakSec") }
     }
     static var restIntervalMin: Int {
-        get { d.object(forKey: "restIntervalMin") as? Int ?? 45 }
+        get { d.object(forKey: "restIntervalMin") as? Int ?? 80 }
         set { d.set(newValue, forKey: "restIntervalMin") }
     }
     static var restBreakSec: Int {
-        get { d.object(forKey: "restBreakSec") as? Int ?? 300 }
+        get { d.object(forKey: "restBreakSec") as? Int ?? 240 }
         set { d.set(newValue, forKey: "restBreakSec") }
     }
     static var dailyBudgetHours: Int {
@@ -74,6 +75,16 @@ enum Settings {
     static var idleResetSec: Int {
         get { d.object(forKey: "idleResetSec") as? Int ?? 180 }
         set { d.set(newValue, forKey: "idleResetSec") }
+    }
+    /// 处于思路关键点时允许的延后分钟数
+    static var deferMinutes: Int {
+        get { d.object(forKey: "deferMinutes") as? Int ?? 10 }
+        set { d.set(newValue, forKey: "deferMinutes") }
+    }
+    /// 离开工位 1 分钟能抵扣多少分钟疲劳（恢复比累积快）
+    static var recoveryRate: Double {
+        get { d.object(forKey: "recoveryRate") as? Double ?? 2.0 }
+        set { d.set(newValue, forKey: "recoveryRate") }
     }
     /// 休息前预告秒数（0 = 直接弹遮罩）
     static var warnSeconds: Int {
@@ -86,7 +97,7 @@ enum Settings {
         set { d.set(newValue, forKey: "prepSeconds") }
     }
     static var breakStyle: BreakStyle {
-        get { BreakStyle(rawValue: d.string(forKey: "breakStyle") ?? "") ?? .overlay }
+        get { BreakStyle(rawValue: d.string(forKey: "breakStyle") ?? "") ?? .edge }
         set { d.set(newValue.rawValue, forKey: "breakStyle") }
     }
 
@@ -297,6 +308,7 @@ final class StatsStore {
     static let shared = StatsStore()
 
     private var daily: [String: Int] = [:]
+    private var away: [String: Int] = [:]
     private var carry: Double = 0
     private var dirty = 0
     private let file: URL
@@ -311,6 +323,11 @@ final class StatsStore {
         if let data = try? Data(contentsOf: file),
            let obj = try? JSONDecoder().decode([String: Int].self, from: data) {
             daily = obj
+        }
+        let awayFile = appSupportDir().appendingPathComponent("away.json")
+        if let data = try? Data(contentsOf: awayFile),
+           let obj = try? JSONDecoder().decode([String: Int].self, from: data) {
+            away = obj
         }
     }
 
@@ -333,7 +350,19 @@ final class StatsStore {
         if let data = try? JSONEncoder().encode(daily) {
             try? data.write(to: file, options: .atomic)
         }
+        if let data = try? JSONEncoder().encode(away) {
+            try? data.write(to: appSupportDir().appendingPathComponent("away.json"), options: .atomic)
+        }
     }
+
+    /// 累加离座（去厕所 / 走开）时长
+    func addAway(seconds: Int) {
+        guard seconds > 0 else { return }
+        away[Self.key(), default: 0] += seconds
+        save()
+    }
+
+    var awayToday: Int { away[Self.key()] ?? 0 }
 
     func resetToday() {
         daily[Self.key()] = 0
@@ -361,12 +390,14 @@ final class StatsStore {
 
     /// CSV：日期、秒、小时、占额度百分比、负荷档位
     func csv(budgetSeconds: Int) -> String {
-        var lines = ["date,seconds,hours,percent_of_budget,level"]
+        var lines = ["date,seconds,hours,percent_of_budget,level,away_seconds,away_minutes"]
         for row in allDays() {
             let ratio = Double(row.seconds) / Double(max(1, budgetSeconds))
+            let awaySec = away[row.date] ?? 0
             lines.append(String(
-                format: "%@,%d,%.2f,%.1f,%@",
-                row.date, row.seconds, Double(row.seconds) / 3600, ratio * 100, loadTag(ratio)))
+                format: "%@,%d,%.2f,%.1f,%@,%d,%.1f",
+                row.date, row.seconds, Double(row.seconds) / 3600, ratio * 100, loadTag(ratio),
+                awaySec, Double(awaySec) / 60))
         }
         return lines.joined(separator: "\n") + "\n"
     }
@@ -404,7 +435,7 @@ final class StepsStore {
     private(set) var loadedMtime: Date?
     let file: URL
 
-    static let defaultsVersion = 3
+    static let defaultsVersion = 4
 
     static let fallback: [StretchStep] = [
         StretchStep(title: "颈部 + 肩绕环",
@@ -428,8 +459,8 @@ final class StepsStore {
         StretchStep(title: "臀肌 4 字拉伸",
                     detail: "坐下或仰卧，一条腿脚踝架在对侧膝盖上，背挺直向前倾到有拉伸感，保持 35 秒换边。",
                     seconds: 35, figure: "figureFour", part: "下肢"),
-        StretchStep(title: "深蹲 + 远眺收尾",
-                    detail: "做 10 次慢速深蹲（膝盖不内扣、脚掌踩稳），然后走到窗边找 6 米以外的点盯住 20 秒。",
+        StretchStep(title: "猫牛 + 深蹲收尾",
+                    detail: "双手扶膝或桌沿，拱背、塌背各 5 次活动腰背；再做 10 次慢速深蹲，最后走到窗边看 6 米外 20 秒。",
                     seconds: 30, figure: "squat", part: "核心"),
     ]
 
@@ -1509,6 +1540,68 @@ final class BreakOverlay {
     }
 }
 
+// MARK: - 屏幕边缘微光（非侵入提醒：不抢焦点、不吃鼠标事件）
+
+final class EdgeGlow {
+    private var windows: [NSWindow] = []
+    private var hideTimer: Timer?
+
+    func flash(kind: BreakKind, edge: CGFloat = 6, duration: Double = 7) {
+        dismiss()
+        let accent = kind == .micro ? Palette.microAccent : Palette.restAccent
+        for screen in NSScreen.screens {
+            let f = screen.frame
+            let w = NSWindow(contentRect: f, styleMask: .borderless, backing: .buffered, defer: false)
+            w.level = .statusBar
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.ignoresMouseEvents = true          // 完全不挡鼠标
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+
+            let v = NSView(frame: NSRect(origin: .zero, size: f.size))
+            v.wantsLayer = true
+            let shape = CAShapeLayer()
+            let inset = edge / 2 + 1
+            shape.path = CGPath(roundedRect: CGRect(x: inset, y: inset,
+                                                    width: f.width - inset * 2,
+                                                    height: f.height - inset * 2),
+                                cornerWidth: 14, cornerHeight: 14, transform: nil)
+            shape.fillColor = nil
+            shape.strokeColor = accent.cgColor
+            shape.lineWidth = edge
+            shape.opacity = 0
+            v.layer?.addSublayer(shape)
+
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 0.06
+            pulse.toValue = 0.5
+            pulse.duration = 1.1
+            pulse.autoreverses = true
+            pulse.repeatCount = 3
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shape.add(pulse, forKey: "pulse")
+
+            w.contentView = v
+            w.orderFrontRegardless()
+            windows.append(w)
+        }
+
+        let t = Timer(timeInterval: duration, repeats: false) { [weak self] _ in self?.dismiss() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        hideTimer = t
+    }
+
+    func dismiss() {
+        hideTimer?.invalidate(); hideTimer = nil
+        for w in windows { w.orderOut(nil) }
+        windows.removeAll()
+    }
+
+    var isShowing: Bool { !windows.isEmpty }
+}
+
 // MARK: - 温和模式：通知中心 + HUD 兜底
 
 final class HUDContainerView: NSVisualEffectView {
@@ -1548,6 +1641,8 @@ final class HUDBanner: NSObject {
     private var countdownTimer: Timer?
     private var onOpen: (() -> Void)?
     private var onCancel: (() -> Void)?
+    private var onDefer: (() -> Void)?
+    private var actionButtons: [NSButton] = []
 
     var isVisible: Bool { panel != nil }
 
@@ -1587,9 +1682,12 @@ final class HUDBanner: NSObject {
 
     @discardableResult
     func show(kind: BreakKind = .micro, title: String, body: String,
-              onOpen: @escaping () -> Void) -> NSTextField? {
+              deferTitle: String? = nil,
+              onOpen: @escaping () -> Void,
+              onDefer: (() -> Void)? = nil) -> NSTextField? {
         close(animated: false)
         self.onOpen = onOpen
+        self.onDefer = onDefer
         guard let screen = NSScreen.main else { return nil }
         let size = NSSize(width: 368, height: 112)
         let vf = screen.visibleFrame
@@ -1657,13 +1755,25 @@ final class HUDBanner: NSObject {
         go.setAccessibilityLabel("立即开始休息")
         bg.addSubview(go)
 
+        var nextX: CGFloat = textX + 90
+        if let deferTitle {
+            let later = NSButton(title: deferTitle, target: self, action: #selector(deferTapped))
+            later.bezelStyle = .rounded
+            later.controlSize = .small
+            later.frame = NSRect(x: nextX, y: 12, width: 78, height: 24)
+            later.setAccessibilityLabel("延后再提醒")
+            bg.addSubview(later)
+            nextX += 84
+        }
+
         let no = NSButton(title: "忽略", target: self, action: #selector(closeTapped))
         no.bezelStyle = .rounded
         no.controlSize = .small
-        no.frame = NSRect(x: textX + 90, y: 12, width: 58, height: 24)
+        no.frame = NSRect(x: nextX, y: 12, width: 58, height: 24)
         no.setAccessibilityLabel("忽略本次提醒")
         bg.addSubview(no)
 
+        actionButtons = [go, no]
         bg.refreshColors()
         p.contentView = bg
         p.orderFrontRegardless()
@@ -1685,6 +1795,27 @@ final class HUDBanner: NSObject {
 
     @objc private func openTapped() {
         let cb = onOpen
+        close(animated: true)
+        cb?()
+    }
+
+    func setCancelHandler(_ cb: @escaping () -> Void) {
+        onCancel = cb
+    }
+
+    /// 提示型浮窗：隐藏按钮，只留文字
+    func hideActions() {
+        for b in actionButtons { b.isHidden = true }
+        closeTimer?.invalidate()
+        let t = Timer(timeInterval: 3.5, repeats: false) { [weak self] _ in self?.close(animated: true) }
+        t.tolerance = 0.4
+        RunLoop.main.add(t, forMode: .common)
+        closeTimer = t
+    }
+
+    @objc private func deferTapped() {
+        let cb = onDefer
+        onDefer = nil
         close(animated: true)
         cb?()
     }
@@ -1786,6 +1917,23 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             self.pendingOpen[key] = nil
         }
         completionHandler()
+    }
+
+    /// 边缘微光模式的配套浮窗：现在休息 / 延后 N 分钟 / 忽略
+    func prompt(kind: BreakKind, title: String, body: String, deferMinutes: Int,
+                onStart: @escaping () -> Void,
+                onDefer: @escaping () -> Void,
+                onCancel: @escaping () -> Void) {
+        hud.show(kind: kind, title: title, body: body,
+                 deferTitle: "延后 \(deferMinutes) 分钟",
+                 onOpen: onStart, onDefer: onDefer)
+        hud.setCancelHandler(onCancel)
+    }
+
+    /// 一次性提示（离座回来、手动记一次休息等）
+    func toast(title: String, body: String) {
+        hud.show(kind: .micro, title: title, body: body, onOpen: {})
+        hud.hideActions()
     }
 
     /// 休息前预告：横幅倒计时（通知中心没法倒计时，所以预告统一走 HUD）
@@ -2428,6 +2576,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sampleTimer: Timer?
     private var asleep = false
     private var breakPending = false
+    private var awaySince: Date?
+    private let edgeGlow = EdgeGlow()
 
     private let overlay = BreakOverlay()
     private let statsWindow = StatsWindowController()
@@ -2437,6 +2587,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var headerItem: NSMenuItem!
+    private var awayItem: NSMenuItem!
+    private var restedItem: NSMenuItem!
     private var microItem: NSMenuItem!
     private var restItem: NSMenuItem!
     private var streakItem: NSMenuItem!
@@ -2467,7 +2619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         buildMenu()
 
-        if Settings.breakStyle != .overlay { Notifier.shared.bootstrap() }
+        if Settings.breakStyle == .gentle || Settings.breakStyle == .mixed { Notifier.shared.bootstrap() }
         registerSleepObservers()
 
         lastSample = Date()
@@ -2521,7 +2673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dt = min(max(now.timeIntervalSince(lastSample), 0), 30)
         lastSample = now
 
-        if overlay.isShowing || breakPending { return }
+        if overlay.isShowing || breakPending || awaySince != nil { return }
 
         let idle = SystemState.idleSeconds()
         if idle > Double(Settings.idleResetSec) {
@@ -2639,6 +2791,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restItem = action("", #selector(restNow), "l", symbol: "figure.walk")
         menu.addItem(restItem)
 
+        awayItem = action("离开工位（去厕所 / 走动）", #selector(toggleAway), "t", symbol: "figure.walk.motion")
+        menu.addItem(awayItem)
+
+        restedItem = action("记一次自然断点休息", #selector(markRested), "n", symbol: "wind")
+        menu.addItem(restedItem)
+
         pauseItem = action("暂停计时", #selector(togglePause), "p", symbol: "pause.circle")
         menu.addItem(pauseItem)
 
@@ -2671,6 +2829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         styleRoot.image = Palette.sfSymbol("bell.badge", size: 13)
         let styleMenu = NSMenu()
         let styles: [(BreakStyle, String)] = [
+            (.edge, "边缘微光 + 轻提示音（推荐）"),
             (.overlay, "全屏遮罩（专注强制）"),
             (.gentle, "通知中心（温和不打断）"),
             (.mixed, "混合：短休通知 + 长休全屏"),
@@ -2715,6 +2874,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s4.submenu = presetMenu([180, 300, 600], unit: "秒", action: #selector(setRestBreak(_:)), group: "restSec")
         advMenu.addItem(s4)
         advancedRoots["restSec"] = s4
+
+        let d1 = NSMenuItem(title: "延后档位", action: nil, keyEquivalent: "")
+        d1.submenu = presetMenu([5, 10, 15], unit: "分钟", action: #selector(setDefer(_:)), group: "defer")
+        advMenu.addItem(d1)
+        advancedRoots["defer"] = d1
+
+        let r1 = NSMenuItem(title: "离座恢复倍率", action: nil, keyEquivalent: "")
+        let rMenu = NSMenu()
+        for (label, v) in [("1.5×（保守）", 1.5), ("2×（默认）", 2.0), ("3×（恢复更快）", 3.0)] {
+            let it = NSMenuItem(title: label, action: #selector(setRecovery(_:)), keyEquivalent: "")
+            it.tag = Int(v * 10)
+            it.target = self
+            it.representedObject = "recovery"
+            rMenu.addItem(it)
+            presetItems.append(it)
+        }
+        r1.submenu = rMenu
+        advMenu.addItem(r1)
+        advancedRoots["recovery"] = r1
 
         let w1 = NSMenuItem(title: "预告（弹出前）", action: nil, keyEquivalent: "")
         w1.submenu = presetMenu([0, 3, 5, 10], unit: "秒", action: #selector(setWarn(_:)), group: "warn")
@@ -2789,6 +2967,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "budget": Settings.dailyBudgetHours,
             "warn": Settings.warnSeconds,
             "prep": Settings.prepSeconds,
+            "defer": Settings.deferMinutes,
+            "recovery": Int(Settings.recoveryRate * 10),
         ]
         for it in presetItems {
             guard let g = it.representedObject as? String else { continue }
@@ -2801,15 +2981,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         advancedRoots["budget"]?.attributedTitle = tabbedTitle(left: "每日屏幕额度", right: "\(Settings.dailyBudgetHours) 小时", tabLocation: 176)
         advancedRoots["warn"]?.attributedTitle = tabbedTitle(left: "预告（弹出前）", right: Settings.warnSeconds == 0 ? "关闭" : "\(Settings.warnSeconds) 秒", tabLocation: 176)
         advancedRoots["prep"]?.attributedTitle = tabbedTitle(left: "准备阅读时间", right: "\(Settings.prepSeconds) 秒", tabLocation: 176)
+        advancedRoots["defer"]?.attributedTitle = tabbedTitle(left: "延后档位", right: "\(Settings.deferMinutes) 分钟", tabLocation: 176)
+        advancedRoots["recovery"]?.attributedTitle = tabbedTitle(left: "离座恢复倍率", right: String(format: "%.1f×", Settings.recoveryRate), tabLocation: 176)
 
         for (i, it) in schemeItems.enumerated() {
             it.state = Settings.matches(schemes[i]) ? .on : .off
         }
         let styleIndex: Int
         switch Settings.breakStyle {
-        case .overlay: styleIndex = 0
-        case .gentle: styleIndex = 1
-        case .mixed: styleIndex = 2
+        case .edge: styleIndex = 0
+        case .overlay: styleIndex = 1
+        case .gentle: styleIndex = 2
+        case .mixed: styleIndex = 3
         }
         for (i, it) in styleItems.enumerated() { it.state = (i == styleIndex) ? .on : .off }
 
@@ -2954,17 +3137,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: 触发休息
 
     private func fireBreak(_ kind: BreakKind) {
-        let useOverlay: Bool
         switch Settings.breakStyle {
-        case .overlay: useOverlay = true
-        case .gentle: useOverlay = false
-        case .mixed: useOverlay = (kind == .rest)
-        }
-        if useOverlay {
+        case .edge:
+            presentEdge(kind)
+        case .overlay:
             beginWarning(kind)
-        } else {
+        case .gentle:
             presentGentle(kind)
+        case .mixed:
+            if kind == .rest { beginWarning(kind) } else { presentGentle(kind) }
         }
+    }
+
+    /// 边缘微光：不抢焦点、不挡鼠标，屏幕四周柔光呼吸 + 轻提示音
+    private func presentEdge(_ kind: BreakKind) {
+        breakPending = true
+        sampleTimer?.invalidate()
+        sampleTimer = nil
+
+        edgeGlow.flash(kind: kind)
+        NSSound(named: kind == .micro ? "Tink" : "Pop")?.play()
+
+        let title = kind == .micro
+            ? "眼睛该歇 20 秒"
+            : "第 \(Settings.restIntervalMin) 分钟 · 起来动一动"
+        let body = kind == .micro
+            ? "抬头看绿植 / 天空 / 6 米外，顺手喝口水、调下坐姿"
+            : "离开工位走一走，肩颈、腰背、髋部都要拉到 · \(fmtDuration(Settings.restBreakSec))"
+
+        Notifier.shared.prompt(
+            kind: kind, title: title, body: body, deferMinutes: Settings.deferMinutes,
+            onStart: { [weak self] in
+                guard let self else { return }
+                self.breakPending = false
+                self.presentOverlay(kind)
+            },
+            onDefer: { [weak self] in
+                guard let self else { return }
+                self.breakPending = false
+                self.deferBreak(kind, minutes: Settings.deferMinutes)
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.breakPending = false
+                self.deferBreak(kind)
+            })
+    }
+
+    // MARK: 疲劳与恢复
+
+    /// 把一段「真实离开」折算成疲劳回退：1 分钟离座 ≈ recoveryRate 分钟恢复
+    private func applyRecovery(seconds: Double) {
+        guard seconds > 0 else { return }
+        if seconds >= 180 {
+            // 超过 3 分钟就是一次真休息，直接清空疲劳
+            resetRound()
+            return
+        }
+        let credit = seconds * max(1.0, Settings.recoveryRate)
+        microLeft = min(Double(Settings.microIntervalMin * 60), microLeft + credit)
+        restLeft = min(Double(Settings.restIntervalMin * 60), restLeft + credit)
+        continuous = max(0, continuous - credit)
+    }
+
+    /// 去厕所 / 走开：出门点一下，回来点一下
+    @objc private func toggleAway() {
+        let now = Date()
+        if let since = awaySince {
+            let away = now.timeIntervalSince(since)
+            awaySince = nil
+            applyRecovery(seconds: away)
+            stats.addAway(seconds: Int(away))
+            lastSample = now
+            scheduleSample()
+            renderStatusBar(force: true)
+            Notifier.shared.toast(
+                title: "欢迎回来 · 离开 \(fmtDuration(max(1, Int(away))))",
+                body: away >= 180
+                    ? "算作一次完整休息，疲劳已清零"
+                    : "已回退约 \(fmtDuration(Int(away * max(1, Settings.recoveryRate)))) 疲劳，远眺计时往后挪了")
+        } else {
+            awaySince = now
+            sampleTimer?.invalidate()
+            sampleTimer = nil
+            Notifier.shared.toast(title: "已记录离座", body: "回来再点一下「回到工位」，这段时间会自动抵扣疲劳")
+        }
+        refreshStates()
+        renderStatusBar(force: true)
+    }
+
+    /// 自然断点：写完一段代码顺手远眺一下，手动重置计时
+    @objc private func markRested() {
+        microLeft = Double(Settings.microIntervalMin * 60)
+        continuous = max(0, continuous - 120)
+        restLeft = min(Double(Settings.restIntervalMin * 60), restLeft + 60)
+        paused = false
+        lastSample = Date()
+        refreshStates()
+        renderStatusBar(force: true)
+        scheduleSample()
+        Notifier.shared.toast(title: "已记一次自然断点休息",
+                              body: "远眺计时重置，疲劳 -2 分钟（哪怕没到整点也算数）")
     }
 
     /// 弹出前的预告：右上角横幅倒计时，不抢屏幕
@@ -2992,8 +3265,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func deferBreak(_ kind: BreakKind) {
-        if kind == .micro {
+    private func deferBreak(_ kind: BreakKind, minutes: Int? = nil) {
+        if let minutes {
+            if kind == .micro { microLeft = Double(minutes * 60) } else { restLeft = Double(minutes * 60) }
+        } else if kind == .micro {
             microLeft = Double(Settings.microIntervalMin * 60)
         } else {
             restLeft = Double(Settings.restIntervalMin * 60)
@@ -3006,8 +3281,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func presentOverlay(_ kind: BreakKind) {
         let secs = kind == .micro ? Settings.microBreakSec : Settings.restBreakSec
         let subtitle = kind == .micro
-            ? "看向 6 米以外，\(secs) 秒就够"
-            : "已经连续用眼 \(Settings.restIntervalMin) 分钟，建议起身 \(fmtDuration(secs))"
+            ? "不用起身：抬头看绿植 / 天空 / 6 米外，喝口水，顺手调一下坐姿"
+            : "第 \(Settings.restIntervalMin) 分钟：起身离开工位走一走，肩颈、腰背、髋部都拉到（\(fmtDuration(secs))）"
 
         sampleTimer?.invalidate()
         sampleTimer = nil
@@ -3080,10 +3355,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func pickStyle(_ sender: NSMenuItem) {
-        let styles: [BreakStyle] = [.overlay, .gentle, .mixed]
+        let styles: [BreakStyle] = [.edge, .overlay, .gentle, .mixed]
         guard styles.indices.contains(sender.tag) else { return }
         Settings.breakStyle = styles[sender.tag]
-        if Settings.breakStyle != .overlay { Notifier.shared.bootstrap() }
+        if Settings.breakStyle == .gentle || Settings.breakStyle == .mixed { Notifier.shared.bootstrap() }
         refreshStates()
     }
 
@@ -3188,6 +3463,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStates(); renderStatusBar(force: true)
     }
 
+    @objc private func setDefer(_ s: NSMenuItem) {
+        Settings.deferMinutes = s.tag
+        refreshStates()
+    }
+
+    @objc private func setRecovery(_ s: NSMenuItem) {
+        Settings.recoveryRate = Double(s.tag) / 10
+        refreshStates()
+    }
+
     @objc private func setWarn(_ s: NSMenuItem) {
         Settings.warnSeconds = s.tag
         refreshStates()
@@ -3225,7 +3510,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let flow = env["EYEGUARD_DEMO_FLOW"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                self?.beginWarning(flow == "micro" ? .micro : .rest)
+                guard let self else { return }
+                let kind: BreakKind = flow == "micro" ? .micro : .rest
+                if flow == "style" { self.fireBreak(kind) } else { self.beginWarning(kind) }
+            }
+        }
+        if let raw = env["EYEGUARD_DEMO_AWAY"], let secs = Int(raw) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.toggleAway() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2 + Double(secs)) { [weak self] in
+                self?.toggleAway()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) }
             }
         }
         if let demo = env["EYEGUARD_DEMO"] {

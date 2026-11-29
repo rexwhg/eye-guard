@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.5.0"
+VERSION="2.0.0"
 APP="dist/EyeGuard.app"
 DMG="dist/EyeGuard-${VERSION}.dmg"
 
