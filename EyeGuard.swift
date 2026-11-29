@@ -1680,9 +1680,12 @@ final class HUDBanner: NSObject {
         cb?()
     }
 
+    enum Anchor { case topRight, topCenter }
+
     @discardableResult
     func show(kind: BreakKind = .micro, title: String, body: String,
               deferTitle: String? = nil,
+              anchor: Anchor = .topRight,
               onOpen: @escaping () -> Void,
               onDefer: (() -> Void)? = nil) -> NSTextField? {
         close(animated: false)
@@ -1691,13 +1694,19 @@ final class HUDBanner: NSObject {
         guard let screen = NSScreen.main else { return nil }
         let size = NSSize(width: 368, height: 112)
         let vf = screen.visibleFrame
+        let x: CGFloat = anchor == .topCenter
+            ? vf.midX - size.width / 2
+            : vf.maxX - size.width - 16
         let targetFrame = NSRect(
-            x: vf.maxX - size.width - 16,
+            x: x,
             y: vf.maxY - size.height - 12,
             width: size.width,
             height: size.height
         )
-        let startFrame = targetFrame.offsetBy(dx: 18, dy: 0)
+        // 中上从上方落下，右上从右侧滑入
+        let startFrame = anchor == .topCenter
+            ? targetFrame.offsetBy(dx: 0, dy: 14)
+            : targetFrame.offsetBy(dx: 18, dy: 0)
 
         let p = NSPanel(contentRect: startFrame,
                         styleMask: [.borderless, .nonactivatingPanel],
@@ -1932,7 +1941,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// 一次性提示（离座回来、手动记一次休息等）
     func toast(title: String, body: String) {
-        hud.show(kind: .micro, title: title, body: body, onOpen: {})
+        hud.show(kind: .micro, title: title, body: body, anchor: .topCenter, onOpen: {})
         hud.hideActions()
     }
 
@@ -2577,6 +2586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var asleep = false
     private var breakPending = false
     private var awaySince: Date?
+    private var awayTicker: Timer?
     private let edgeGlow = EdgeGlow()
 
     private let overlay = BreakOverlay()
@@ -3030,6 +3040,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tabLocation: 238
         )
 
+        if let since = awaySince {
+            awayItem.state = .on
+            awayItem.image = Palette.sfSymbol("figure.walk.arrival", size: 13, weight: .medium,
+                                              color: Palette.restAccent)
+            awayItem.attributedTitle = tabbedTitle(
+                left: "回到工位",
+                right: "已离开 " + fmtClock(Date().timeIntervalSince(since)),
+                leftFont: .systemFont(ofSize: 13, weight: .medium),
+                rightFont: .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                leftColor: Palette.restAccent,
+                rightColor: Palette.restAccent,
+                tabLocation: 238
+            )
+        } else {
+            awayItem.state = .off
+            awayItem.image = Palette.sfSymbol("figure.walk.departure", size: 13)
+            awayItem.title = stats.awayToday > 0
+                ? "离开工位 · 今日已离开 \(fmtDuration(stats.awayToday))"
+                : "离开工位 · 去厕所 / 走动"
+        }
+
         let streakRight = paused ? "已暂停" : fmtDuration(Int(continuous))
         streakItem.attributedTitle = tabbedTitle(
             left: "连续用眼",
@@ -3076,9 +3107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ratio = Double(stats.today) / Double(budget)
         let pct = Int(ratio * 100)
         let tier = ratio < 0.6 ? 0 : (ratio < 0.85 ? 1 : 2)
-        let mode = overlay.isShowing ? 2 : (paused ? 1 : 0)
+        let awayElapsed = awaySince.map { Int(Date().timeIntervalSince($0)) }
+        let mode = overlay.isShowing ? 2 : (awayElapsed != nil ? 3 : (paused ? 1 : 0))
+        let awayKey = awayElapsed.map { $0 / 5 } ?? -1
 
-        let key = "\(mode)|\(pct)|\(tier)"
+        let key = "\(mode)|\(pct)|\(tier)|\(awayKey)"
         guard force || key != lastBarKey else { return }
         lastBarKey = key
 
@@ -3092,6 +3125,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ])
             button.toolTip = "EyeGuard · 正在休息"
             button.setAccessibilityValue("正在休息")
+            return
+        }
+
+        if let elapsed = awayElapsed {
+            button.image = Palette.sfSymbol("figure.walk.departure", size: 12, weight: .medium,
+                                            color: Palette.restAccent)
+                ?? Palette.statusDotImage(color: Palette.restAccent, diameter: 7.5)
+            button.attributedTitle = NSAttributedString(string: " 离开 " + fmtClock(Double(elapsed)), attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
+                .foregroundColor: Palette.restAccent,
+            ])
+            button.toolTip = "EyeGuard · 已离座 \(fmtDuration(max(1, elapsed)))，计时已冻结\n回来点菜单里的「回到工位」即可抵扣疲劳"
+            button.setAccessibilityValue("已离开工位 \(fmtDuration(max(1, elapsed)))")
             return
         }
 
@@ -3206,24 +3252,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let since = awaySince {
             let away = now.timeIntervalSince(since)
             awaySince = nil
+            stopAwayTicker()
             applyRecovery(seconds: away)
             stats.addAway(seconds: Int(away))
             lastSample = now
             scheduleSample()
             renderStatusBar(force: true)
             Notifier.shared.toast(
-                title: "欢迎回来 · 离开 \(fmtDuration(max(1, Int(away))))",
+                title: "已回到工位 · 本次离座 \(fmtDuration(max(1, Int(away))))",
                 body: away >= 180
-                    ? "算作一次完整休息，疲劳已清零"
-                    : "已回退约 \(fmtDuration(Int(away * max(1, Settings.recoveryRate)))) 疲劳，远眺计时往后挪了")
+                    ? "超过 3 分钟按完整休息处理：疲劳清零，计时重新开始"
+                    : "按 \(String(format: "%.1f", Settings.recoveryRate))× 抵扣：疲劳回退约 \(fmtDuration(Int(away * max(1, Settings.recoveryRate))))，远眺 / 起身计时往后挪")
         } else {
             awaySince = now
             sampleTimer?.invalidate()
             sampleTimer = nil
-            Notifier.shared.toast(title: "已记录离座", body: "回来再点一下「回到工位」，这段时间会自动抵扣疲劳")
+            startAwayTicker()
+            Notifier.shared.toast(title: "已记录离座 · 计时暂停",
+                                  body: "去厕所 / 接水 / 走开都算；回来点「回到工位」，这段会自动抵扣疲劳")
         }
         refreshStates()
         renderStatusBar(force: true)
+    }
+
+    /// 离座期间才存在的轻量刷新（1 Hz，带 tolerance），让菜单栏秒数真的在走
+    private func startAwayTicker() {
+        stopAwayTicker()
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            self?.renderStatusBar()
+            self?.refreshMenuText()
+        }
+        t.tolerance = 0.4
+        RunLoop.main.add(t, forMode: .common)
+        awayTicker = t
+    }
+
+    private func stopAwayTicker() {
+        awayTicker?.invalidate()
+        awayTicker = nil
     }
 
     /// 自然断点：写完一段代码顺手远眺一下，手动重置计时
@@ -3490,6 +3556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() {
+        stopAwayTicker()
         stats.save()
         NSApp.terminate(nil)
     }
