@@ -1134,6 +1134,37 @@ final class BreakOverlay {
 
 // MARK: - 温和模式：通知中心 + HUD 兜底
 
+final class HUDContainerView: NSVisualEffectView {
+    weak var iconBadge: NSView?
+    var accentColor: NSColor = Palette.microAccent
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = .popover
+        state = .active
+        blendingMode = .behindWindow
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        refreshColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    func refreshColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = Palette.hudBorder.cgColor
+            iconBadge?.layer?.backgroundColor = accentColor.withAlphaComponent(0.14).cgColor
+        }
+    }
+}
+
 final class HUDBanner: NSObject {
     private var panel: NSPanel?
     private var closeTimer: Timer?
@@ -1141,67 +1172,96 @@ final class HUDBanner: NSObject {
 
     var isVisible: Bool { panel != nil }
 
-    func show(title: String, body: String, onOpen: @escaping () -> Void) {
-        close()
+    func show(kind: BreakKind = .micro, title: String, body: String, onOpen: @escaping () -> Void) {
+        close(animated: false)
         self.onOpen = onOpen
         guard let screen = NSScreen.main else { return }
-        let size = NSSize(width: 400, height: 112)
+        let size = NSSize(width: 368, height: 112)
         let vf = screen.visibleFrame
-        let origin = NSPoint(x: vf.maxX - size.width - 16, y: vf.maxY - size.height - 8)
+        let targetFrame = NSRect(
+            x: vf.maxX - size.width - 16,
+            y: vf.maxY - size.height - 12,
+            width: size.width,
+            height: size.height
+        )
+        let startFrame = targetFrame.offsetBy(dx: 18, dy: 0)
 
-        let p = NSPanel(contentRect: NSRect(origin: origin, size: size),
+        let p = NSPanel(contentRect: startFrame,
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.level = .statusBar
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
+        p.alphaValue = 0
         p.isFloatingPanel = true
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.setAccessibilityLabel("EyeGuard 休息提醒")
 
-        let bg = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        bg.material = .hudWindow
-        bg.state = .active
-        bg.blendingMode = .behindWindow
-        bg.wantsLayer = true
-        bg.layer?.cornerRadius = 14
-        bg.layer?.masksToBounds = true
+        let accent = kind == .micro ? Palette.microAccent : Palette.restAccent
+        let bg = HUDContainerView(frame: NSRect(origin: .zero, size: size))
+        bg.accentColor = accent
 
-        let icon = NSTextField(labelWithString: "👁")
-        icon.font = .systemFont(ofSize: 24)
-        icon.frame = NSRect(x: 14, y: size.height - 44, width: 34, height: 28)
-        bg.addSubview(icon)
+        let badge = NSView(frame: NSRect(x: 14, y: size.height - 52, width: 38, height: 38))
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 10
+        bg.iconBadge = badge
+
+        let iconView = NSImageView(frame: NSRect(x: 9, y: 9, width: 20, height: 20))
+        iconView.image = Palette.sfSymbol(kind == .micro ? "eye.fill" : "figure.walk", size: 16, weight: .medium, color: accent)
+        iconView.imageScaling = .scaleProportionallyDown
+        badge.addSubview(iconView)
+        bg.addSubview(badge)
+
+        let textX: CGFloat = 62
+        let textW: CGFloat = size.width - textX - 14
 
         let t = NSTextField(labelWithString: title)
-        t.font = .systemFont(ofSize: 13, weight: .semibold)
-        t.frame = NSRect(x: 50, y: size.height - 40, width: size.width - 64, height: 18)
+        t.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        t.textColor = .labelColor
+        t.lineBreakMode = .byTruncatingTail
+        t.maximumNumberOfLines = 1
+        t.frame = NSRect(x: textX, y: size.height - 32, width: textW, height: 18)
         bg.addSubview(t)
 
-        let b = NSTextField(labelWithString: body)
-        b.font = .systemFont(ofSize: 11)
+        let b = NSTextField(wrappingLabelWithString: body)
+        b.font = .systemFont(ofSize: 11.5, weight: .regular)
         b.textColor = .secondaryLabelColor
         b.lineBreakMode = .byTruncatingTail
-        b.frame = NSRect(x: 50, y: size.height - 60, width: size.width - 64, height: 16)
+        b.maximumNumberOfLines = 2
+        b.cell?.truncatesLastVisibleLine = true
+        b.frame = NSRect(x: textX, y: 42, width: textW, height: 32)
         bg.addSubview(b)
 
         let go = NSButton(title: "现在休息", target: self, action: #selector(openTapped))
         go.bezelStyle = .rounded
         go.controlSize = .small
-        go.frame = NSRect(x: 50, y: 12, width: 92, height: 24)
+        go.keyEquivalent = "\r"
+        go.frame = NSRect(x: textX, y: 12, width: 84, height: 24)
+        go.setAccessibilityLabel("立即开始休息")
         bg.addSubview(go)
 
         let no = NSButton(title: "忽略", target: self, action: #selector(closeTapped))
         no.bezelStyle = .rounded
         no.controlSize = .small
-        no.frame = NSRect(x: 148, y: 12, width: 62, height: 24)
+        no.frame = NSRect(x: textX + 90, y: 12, width: 58, height: 24)
+        no.setAccessibilityLabel("忽略本次提醒")
         bg.addSubview(no)
 
+        bg.refreshColors()
         p.contentView = bg
         p.orderFrontRegardless()
         panel = p
 
-        let timer = Timer(timeInterval: 12, repeats: false) { [weak self] _ in self?.close() }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.24
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            p.animator().alphaValue = 1
+            p.animator().setFrame(targetFrame, display: true)
+        }
+
+        let timer = Timer(timeInterval: 12, repeats: false) { [weak self] _ in self?.close(animated: true) }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         closeTimer = timer
@@ -1209,17 +1269,30 @@ final class HUDBanner: NSObject {
 
     @objc private func openTapped() {
         let cb = onOpen
-        close()
+        close(animated: true)
         cb?()
     }
 
-    @objc private func closeTapped() { close() }
+    @objc private func closeTapped() { close(animated: true) }
 
-    func close() {
+    func close(animated: Bool = true) {
         closeTimer?.invalidate(); closeTimer = nil
-        panel?.orderOut(nil)
-        panel = nil
         onOpen = nil
+        guard let closingPanel = panel else { return }
+        panel = nil
+        guard animated else {
+            closingPanel.orderOut(nil)
+            return
+        }
+        let endFrame = closingPanel.frame.offsetBy(dx: 12, dy: 0)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            closingPanel.animator().alphaValue = 0
+            closingPanel.animator().setFrame(endFrame, display: true)
+        }, completionHandler: {
+            closingPanel.orderOut(nil)
+        })
     }
 }
 
@@ -1259,7 +1332,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         pendingOpen[key] = onOpen
 
         guard notificationAvailable else {
-            hud.show(title: title, body: body, onOpen: onOpen)
+            hud.show(kind: kind, title: title, body: body, onOpen: onOpen)
             return
         }
         let content = UNMutableNotificationContent()
@@ -1294,121 +1367,622 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         completionHandler()
     }
 
-    func dismissHUD() { hud.close() }
+    func dismissHUD() { hud.close(animated: true) }
 }
 
 // MARK: - 统计面板
 
+final class SurfaceCardView: NSView {
+    var cornerRadiusValue: CGFloat = 10 {
+        didSet { layer?.cornerRadius = cornerRadiusValue }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadiusValue
+        layer?.borderWidth = 1
+        refreshColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    func refreshColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Palette.cardSurface.cgColor
+            layer?.borderColor = Palette.cardBorder.cgColor
+        }
+    }
+}
+
 final class ChartView: NSView {
-    var data: [(date: String, seconds: Int)] = []
-    var budget: Int = 8 * 3600
+    var data: [(date: String, seconds: Int)] = [] {
+        didSet {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+    var budget: Int = 8 * 3600 {
+        didSet { needsDisplay = true }
+    }
+
+    private var hoveredIndex: Int?
+    private var trackingAreaRef: NSTrackingArea?
+    private var columnRects: [NSRect] = []
+    private var plotRect: NSRect = .zero
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("近 14 天屏幕使用时长柱状图")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = trackingAreaRef { removeTrackingArea(old) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !data.isEmpty, data.contains(where: { $0.seconds > 0 }) else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let newIndex: Int?
+        if plotRect.insetBy(dx: -4, dy: -6).contains(pt) {
+            newIndex = columnRects.firstIndex { pt.x >= $0.minX && pt.x <= $0.maxX }
+        } else {
+            newIndex = nil
+        }
+        if newIndex != hoveredIndex {
+            hoveredIndex = newIndex
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredIndex != nil {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    private func formatChineseDate(_ iso: String) -> String {
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3, let m = Int(parts[1]), let d = Int(parts[2]) else { return iso }
+        return "\(m)月\(d)日"
+    }
+
+    private func formatAxisDay(_ iso: String) -> String {
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3 else { return String(iso.suffix(5)) }
+        return "\(parts[1])/\(parts[2])"
+    }
+
+    private func topRoundedBarPath(rect: NSRect, radius: CGFloat) -> NSBezierPath {
+        let r = min(radius, rect.width / 2, rect.height)
+        let path = NSBezierPath()
+        // 翻转坐标系：minY 在上方，maxY 在下方基线
+        path.move(to: NSPoint(x: rect.minX, y: rect.maxY))
+        path.line(to: NSPoint(x: rect.minX, y: rect.minY + r))
+        path.appendArc(withCenter: NSPoint(x: rect.minX + r, y: rect.minY + r),
+                       radius: r, startAngle: 180, endAngle: 270, clockwise: false)
+        path.line(to: NSPoint(x: rect.maxX - r, y: rect.minY))
+        path.appendArc(withCenter: NSPoint(x: rect.maxX - r, y: rect.minY + r),
+                       radius: r, startAngle: 270, endAngle: 360, clockwise: false)
+        path.line(to: NSPoint(x: rect.maxX, y: rect.maxY))
+        path.close()
+        return path
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill()
         dirtyRect.fill()
-        guard !data.isEmpty else { return }
 
-        let left: CGFloat = 34, right: CGFloat = 12, top: CGFloat = 18, bottom: CGFloat = 30
-        let chartW = bounds.width - left - right
-        let chartH = bounds.height - top - bottom
-        let peak = max(data.map { $0.seconds }.max() ?? 0, budget, 600)
-        let n = data.count
-        let gap: CGFloat = 6
-        let barW = max(6, (chartW - gap * CGFloat(n - 1)) / CGFloat(n))
+        let hasAnyData = data.contains { $0.seconds > 0 }
+        guard !data.isEmpty, hasAnyData else {
+            columnRects = []
+            drawEmptyState()
+            return
+        }
 
-        let budgetY = bounds.height - bottom - CGFloat(Double(budget) / Double(peak)) * chartH
-        let dash = NSBezierPath()
-        dash.move(to: NSPoint(x: left, y: budgetY))
-        dash.line(to: NSPoint(x: bounds.width - right, y: budgetY))
-        dash.lineWidth = 1
-        dash.setLineDash([4, 4], count: 2, phase: 0)
-        NSColor.secondaryLabelColor.withAlphaComponent(0.45).setStroke()
-        dash.stroke()
+        let left: CGFloat = 38
+        let right: CGFloat = 14
+        let top: CGFloat = 18
+        let bottom: CGFloat = 28
+        let chartW = max(1, bounds.width - left - right)
+        let chartH = max(1, bounds.height - top - bottom)
+        let baselineY = top + chartH
+        plotRect = NSRect(x: left, y: top, width: chartW, height: chartH)
 
-        let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
+        let budgetHours = Double(max(1, budget)) / 3600.0
+        let maxDataHours = Double(data.map(\.seconds).max() ?? 0) / 3600.0
+        let rawMax = max(maxDataHours, budgetHours, 2.0)
+        let step: Double
+        if rawMax <= 4 { step = 1 }
+        else if rawMax <= 10 { step = 2 }
+        else if rawMax <= 15 { step = 3 }
+        else { step = 4 }
+        let yMaxHours = max(step * 2, ceil((rawMax * 1.08) / step) * step)
+
+        // Y 轴刻度线与小时标签
+        let axisAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
         ]
+        var tickH: Double = 0
+        while tickH <= yMaxHours + 0.001 {
+            let y = baselineY - CGFloat(tickH / yMaxHours) * chartH
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: left, y: round(y) + 0.5))
+            line.line(to: NSPoint(x: bounds.width - right, y: round(y) + 0.5))
+            line.lineWidth = tickH == 0 ? 1.0 : 0.75
+            NSColor.separatorColor.withAlphaComponent(tickH == 0 ? 0.55 : 0.30).setStroke()
+            line.stroke()
+
+            let label = NSAttributedString(string: "\(Int(tickH))h", attributes: axisAttrs)
+            let sz = label.size()
+            label.draw(at: NSPoint(x: left - sz.width - 7, y: y - sz.height / 2))
+            tickH += step
+        }
+
+        // 柱状图与今日高亮
+        let n = data.count
+        let slotW = chartW / CGFloat(n)
+        let gap: CGFloat = min(8, max(4, slotW * 0.24))
+        let barW = max(8, slotW - gap)
+        let todayKey = StatsStore.key()
+
+        columnRects = []
+        var barTopPoints: [NSPoint] = []
 
         for (i, item) in data.enumerated() {
-            let ratio = Double(item.seconds) / Double(budget)
-            let h = CGFloat(Double(item.seconds) / Double(peak)) * chartH
-            let x = left + CGFloat(i) * (barW + gap)
-            let y = bounds.height - bottom - h
+            let slotX = left + CGFloat(i) * slotW
+            let barX = slotX + (slotW - barW) / 2
+            columnRects.append(NSRect(x: slotX, y: top, width: slotW, height: chartH))
+
+            let isToday = (item.date == todayKey)
+            let isHovered = (hoveredIndex == i)
+            let ratio = Double(item.seconds) / Double(max(1, budget))
+            let hours = Double(item.seconds) / 3600.0
+            let h = item.seconds > 0 ? max(3, CGFloat(hours / yMaxHours) * chartH) : 0
+            let barY = baselineY - h
+            barTopPoints.append(NSPoint(x: barX + barW / 2, y: barY))
+
+            if isHovered {
+                let hoverRect = NSRect(x: slotX + 2, y: top - 4, width: slotW - 4, height: chartH + 6)
+                NSColor.labelColor.withAlphaComponent(0.05).setFill()
+                NSBezierPath(roundedRect: hoverRect, xRadius: 6, yRadius: 6).fill()
+            }
 
             if item.seconds > 0 {
-                let path = NSBezierPath(roundedRect: NSRect(x: x, y: y, width: barW, height: max(2, h)),
-                                        xRadius: min(3, barW / 2), yRadius: min(3, barW / 2))
-                loadColor(ratio).withAlphaComponent(0.88).setFill()
+                let rect = NSRect(x: barX, y: barY, width: barW, height: h)
+                let path = topRoundedBarPath(rect: rect, radius: min(4, barW / 2))
+                let color = loadColor(ratio)
+                let alpha: CGFloat = isHovered ? 1.0 : (isToday ? 0.94 : 0.78)
+                color.withAlphaComponent(alpha).setFill()
                 path.fill()
+
+                if isToday {
+                    let strokeRect = rect.insetBy(dx: 0.75, dy: 0.75)
+                    let strokePath = topRoundedBarPath(rect: strokeRect, radius: min(3.5, strokeRect.width / 2))
+                    strokePath.lineWidth = 1.6
+                    NSColor.labelColor.withAlphaComponent(0.45).setStroke()
+                    strokePath.stroke()
+                }
+            } else {
+                let dotRect = NSRect(x: barX + barW * 0.25, y: baselineY - 2, width: barW * 0.5, height: 2)
+                NSColor.quaternaryLabelColor.setFill()
+                NSBezierPath(roundedRect: dotRect, xRadius: 1, yRadius: 1).fill()
             }
 
-            let day = String(item.date.suffix(5))
-            let s = NSAttributedString(string: day, attributes: labelAttrs)
+            // X 轴日期标签（今日加粗高亮）
+            let dayText = isToday ? "今天" : formatAxisDay(item.date)
+            let dayAttrs: [NSAttributedString.Key: Any] = [
+                .font: isToday
+                    ? NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+                    : NSFont.monospacedDigitSystemFont(ofSize: 9, weight: isHovered ? .medium : .regular),
+                .foregroundColor: (isToday || isHovered) ? NSColor.labelColor : NSColor.secondaryLabelColor,
+            ]
+            let s = NSAttributedString(string: dayText, attributes: dayAttrs)
             let sz = s.size()
-            s.draw(at: NSPoint(x: x + (barW - sz.width) / 2, y: 14))
+            s.draw(at: NSPoint(x: barX + (barW - sz.width) / 2, y: baselineY + 7))
+        }
 
-            if item.seconds > 0 {
-                let hours = String(format: "%.1f", Double(item.seconds) / 3600)
-                let hs = NSAttributedString(string: hours, attributes: labelAttrs)
-                let hsz = hs.size()
-                hs.draw(at: NSPoint(x: x + (barW - hsz.width) / 2, y: max(0, y - 12)))
-            }
+        // 每日额度虚线 + 内联标签（绘制在柱子上层保证清晰可读）
+        let budgetY = baselineY - CGFloat(budgetHours / yMaxHours) * chartH
+        let dash = NSBezierPath()
+        dash.move(to: NSPoint(x: left, y: round(budgetY) + 0.5))
+        dash.line(to: NSPoint(x: bounds.width - right, y: round(budgetY) + 0.5))
+        dash.lineWidth = 1.2
+        dash.setLineDash([4, 4], count: 2, phase: 0)
+        Palette.loadOrange.withAlphaComponent(0.65).setStroke()
+        dash.stroke()
+
+        let budgetTagText = NSAttributedString(
+            string: "额度 \(Int(budgetHours.rounded()))h",
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
+                .foregroundColor: Palette.loadOrange,
+            ]
+        )
+        let tagSz = budgetTagText.size()
+        let tagW = tagSz.width + 10
+        let tagH = tagSz.height + 4
+        let tagX = bounds.width - right - tagW - 2
+        let tagY = max(2, budgetY - tagH - 4)
+        let tagRect = NSRect(x: tagX, y: tagY, width: tagW, height: tagH)
+        Palette.tooltipSurface.withAlphaComponent(0.90).setFill()
+        NSBezierPath(roundedRect: tagRect, xRadius: 5, yRadius: 5).fill()
+        Palette.loadOrange.withAlphaComponent(0.32).setStroke()
+        let tagBorder = NSBezierPath(roundedRect: tagRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+        tagBorder.lineWidth = 0.8
+        tagBorder.stroke()
+        budgetTagText.draw(at: NSPoint(x: tagRect.minX + 5, y: tagRect.minY + 2))
+
+        // 悬停气泡提示
+        if let idx = hoveredIndex, data.indices.contains(idx), barTopPoints.indices.contains(idx) {
+            drawHoverTooltip(index: idx, anchor: barTopPoints[idx], todayKey: todayKey, left: left, right: right)
+        }
+    }
+
+    private func drawHoverTooltip(index: Int, anchor: NSPoint, todayKey: String, left: CGFloat, right: CGFloat) {
+        let item = data[index]
+        let isToday = (item.date == todayKey)
+        let ratio = Double(item.seconds) / Double(max(1, budget))
+
+        let line1 = NSAttributedString(
+            string: formatChineseDate(item.date) + (isToday ? " · 今天" : ""),
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]
+        )
+        let line2Text = item.seconds > 0
+            ? "\(fmtDuration(item.seconds))  (\(Int(ratio * 100))% · \(loadLabel(ratio)))"
+            : "当日无使用记录"
+        let line2 = NSAttributedString(
+            string: line2Text,
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: item.seconds > 0 ? loadColor(ratio) : NSColor.tertiaryLabelColor,
+            ]
+        )
+
+        let sz1 = line1.size()
+        let sz2 = line2.size()
+        let padX: CGFloat = 10
+        let padY: CGFloat = 7
+        let tipW = max(sz1.width, sz2.width) + padX * 2
+        let tipH = sz1.height + sz2.height + padY * 2 + 2
+
+        var tipX = anchor.x - tipW / 2
+        tipX = max(left, min(bounds.width - right - tipW, tipX))
+        var tipY = anchor.y - tipH - 10
+        if tipY < 4 { tipY = min(anchor.y + 10, bounds.height - tipH - 30) }
+
+        let tipRect = NSRect(x: round(tipX), y: round(tipY), width: ceil(tipW), height: ceil(tipH))
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.16)
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.shadowBlurRadius = 8
+        shadow.set()
+        Palette.tooltipSurface.setFill()
+        NSBezierPath(roundedRect: tipRect, xRadius: 8, yRadius: 8).fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        Palette.cardBorder.setStroke()
+        let border = NSBezierPath(roundedRect: tipRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        border.lineWidth = 1
+        border.stroke()
+
+        line1.draw(at: NSPoint(x: tipRect.minX + padX, y: tipRect.minY + padY))
+        line2.draw(at: NSPoint(x: tipRect.minX + padX, y: tipRect.minY + padY + sz1.height + 2))
+    }
+
+    private func drawEmptyState() {
+        let icon = Palette.sfSymbol("chart.bar.xaxis", size: 28, weight: .light, color: .tertiaryLabelColor)
+        let title = NSAttributedString(string: "暂无屏幕使用记录", attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .medium),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        let desc = NSAttributedString(string: "保持 EyeGuard 运行后，这里会按天记录近 14 天的用眼时长", attributes: [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ])
+        let tSz = title.size()
+        let dSz = desc.size()
+        let iconH: CGFloat = icon != nil ? 34 : 0
+        let totalH = iconH + 10 + tSz.height + 6 + dSz.height
+        var y = (bounds.height - totalH) / 2
+
+        if let icon {
+            let iconW: CGFloat = 34
+            icon.draw(in: NSRect(x: (bounds.width - iconW) / 2, y: y, width: iconW, height: iconH))
+            y += iconH + 10
+        }
+        title.draw(at: NSPoint(x: (bounds.width - tSz.width) / 2, y: y))
+        y += tSz.height + 6
+        desc.draw(at: NSPoint(x: (bounds.width - dSz.width) / 2, y: y))
+    }
+}
+
+final class TintPillView: NSView {
+    var tintColor: NSColor = Palette.loadGreen {
+        didSet { refreshColor() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 11
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColor()
+    }
+
+    func refreshColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = tintColor.withAlphaComponent(0.14).cgColor
         }
     }
 }
 
 final class StatsWindowController {
     private var window: NSWindow?
+    private var headlineLabel: NSTextField?
+    private var statusBadge: TintPillView?
+    private var statusBadgeLabel: NSTextField?
+    private var kpiTodayValue: NSTextField?
+    private var kpiTodaySub: NSTextField?
+    private var kpiWeekValue: NSTextField?
+    private var kpiAvgValue: NSTextField?
+    private var kpiAvgSub: NSTextField?
+    private var chartView: ChartView?
 
     func show() {
         if let w = window {
+            updateData()
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 400),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 452),
                          styleMask: [.titled, .closable, .miniaturizable],
                          backing: .buffered, defer: false)
         w.title = "EyeGuard · 屏幕时长"
         w.center()
         w.isReleasedWhenClosed = false
+        w.backgroundColor = .windowBackgroundColor
 
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 400))
-        let budget = Settings.dailyBudgetHours * 3600
-        let today = StatsStore.shared.today
-        let ratio = Double(today) / Double(budget)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 452))
 
-        let title = NSTextField(labelWithString:
-            "今日 \(fmtDuration(today))  ·  \(Int(ratio * 100))% 额度（\(loadLabel(ratio))）")
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
-        title.textColor = loadColor(ratio)
-        title.frame = NSRect(x: 20, y: 352, width: 580, height: 24)
-        root.addSubview(title)
+        // 顶部主标题 + 状态胶囊
+        let headline = NSTextField(labelWithString: "")
+        headline.translatesAutoresizingMaskIntoConstraints = false
+        headline.font = .monospacedDigitSystemFont(ofSize: 21, weight: .semibold)
+        headline.textColor = .labelColor
+        headlineLabel = headline
 
-        let sub = NSTextField(labelWithString:
-            "近 14 天（虚线 = 每日 \(Settings.dailyBudgetHours) 小时额度）　本周合计 \(fmtDuration(StatsStore.shared.weekTotal))　日均 \(fmtDuration(StatsStore.shared.weekTotal / 7))")
-        sub.font = .systemFont(ofSize: 12)
-        sub.textColor = .secondaryLabelColor
-        sub.frame = NSRect(x: 20, y: 330, width: 580, height: 18)
-        root.addSubview(sub)
+        let badge = TintPillView()
+        statusBadge = badge
 
-        let chart = ChartView(frame: NSRect(x: 8, y: 24, width: 604, height: 296))
-        chart.data = StatsStore.shared.recent(14)
-        chart.budget = budget
-        root.addSubview(chart)
+        let badgeLabel = NSTextField(labelWithString: "")
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        badge.addSubview(badgeLabel)
+        statusBadgeLabel = badgeLabel
+
+        let rangeNote = NSTextField(labelWithString: "近 14 天用眼趋势")
+        rangeNote.translatesAutoresizingMaskIntoConstraints = false
+        rangeNote.font = .systemFont(ofSize: 12, weight: .regular)
+        rangeNote.textColor = .secondaryLabelColor
+
+        root.addSubview(headline)
+        root.addSubview(badge)
+        root.addSubview(rangeNote)
+
+        // 三栏概览卡片
+        let kpiRow = NSStackView()
+        kpiRow.orientation = .horizontal
+        kpiRow.distribution = .fillEqually
+        kpiRow.spacing = 10
+        kpiRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let (card1, v1, s1) = makeKPICard(title: "今日额度")
+        let (card2, v2, s2) = makeKPICard(title: "近 7 天累计")
+        let (card3, v3, s3) = makeKPICard(title: "7 日日均")
+        kpiTodayValue = v1
+        kpiTodaySub = s1
+        kpiWeekValue = v2
+        s2.stringValue = "含今日在内的 7 天合计"
+        kpiAvgValue = v3
+        kpiAvgSub = s3
+
+        kpiRow.addArrangedSubview(card1)
+        kpiRow.addArrangedSubview(card2)
+        kpiRow.addArrangedSubview(card3)
+        root.addSubview(kpiRow)
+
+        // 图表卡片
+        let chartCard = SurfaceCardView()
+        chartCard.cornerRadiusValue = 12
+        root.addSubview(chartCard)
+
+        let chartHeader = NSTextField(labelWithString: "每日屏幕时长（悬停查看详情）")
+        chartHeader.translatesAutoresizingMaskIntoConstraints = false
+        chartHeader.font = .systemFont(ofSize: 11.5, weight: .medium)
+        chartHeader.textColor = .secondaryLabelColor
+        chartCard.addSubview(chartHeader)
+
+        let legend = makeLegendRow()
+        chartCard.addSubview(legend)
+
+        let chart = ChartView()
+        chart.translatesAutoresizingMaskIntoConstraints = false
+        chartCard.addSubview(chart)
+        chartView = chart
+
+        NSLayoutConstraint.activate([
+            headline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            headline.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+
+            badge.leadingAnchor.constraint(equalTo: headline.trailingAnchor, constant: 10),
+            badge.centerYAnchor.constraint(equalTo: headline.centerYAnchor),
+            badge.heightAnchor.constraint(equalToConstant: 22),
+            badgeLabel.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 9),
+            badgeLabel.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -9),
+            badgeLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+
+            rangeNote.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            rangeNote.centerYAnchor.constraint(equalTo: headline.centerYAnchor),
+
+            kpiRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            kpiRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            kpiRow.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 16),
+            kpiRow.heightAnchor.constraint(equalToConstant: 72),
+
+            chartCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            chartCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            chartCard.topAnchor.constraint(equalTo: kpiRow.bottomAnchor, constant: 14),
+            chartCard.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+
+            chartHeader.leadingAnchor.constraint(equalTo: chartCard.leadingAnchor, constant: 14),
+            chartHeader.topAnchor.constraint(equalTo: chartCard.topAnchor, constant: 12),
+
+            legend.trailingAnchor.constraint(equalTo: chartCard.trailingAnchor, constant: -14),
+            legend.centerYAnchor.constraint(equalTo: chartHeader.centerYAnchor),
+
+            chart.leadingAnchor.constraint(equalTo: chartCard.leadingAnchor, constant: 8),
+            chart.trailingAnchor.constraint(equalTo: chartCard.trailingAnchor, constant: -8),
+            chart.topAnchor.constraint(equalTo: chartHeader.bottomAnchor, constant: 6),
+            chart.bottomAnchor.constraint(equalTo: chartCard.bottomAnchor, constant: -8),
+        ])
 
         w.contentView = root
+        window = w
+        updateData()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        window = w
+    }
+
+    private func makeKPICard(title: String) -> (NSView, NSTextField, NSTextField) {
+        let card = SurfaceCardView()
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        titleLabel.textColor = .secondaryLabelColor
+
+        let valueLabel = NSTextField(labelWithString: "")
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+        valueLabel.textColor = .labelColor
+
+        let subLabel = NSTextField(labelWithString: "")
+        subLabel.translatesAutoresizingMaskIntoConstraints = false
+        subLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+        subLabel.textColor = .tertiaryLabelColor
+
+        card.addSubview(titleLabel)
+        card.addSubview(valueLabel)
+        card.addSubview(subLabel)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            valueLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            valueLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            subLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            subLabel.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 2),
+        ])
+        return (card, valueLabel, subLabel)
+    }
+
+    private func makeLegendRow() -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let items: [(String, NSColor)] = [
+            ("轻松", Palette.loadGreen),
+            ("偏多", Palette.loadOrange),
+            ("过量", Palette.loadRed),
+        ]
+        for (name, color) in items {
+            let itemStack = NSStackView()
+            itemStack.orientation = .horizontal
+            itemStack.alignment = .centerY
+            itemStack.spacing = 4
+
+            let dot = NSImageView(image: Palette.statusDotImage(color: color, diameter: 6.5))
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            let lbl = NSTextField(labelWithString: name)
+            lbl.font = .systemFont(ofSize: 10.5, weight: .regular)
+            lbl.textColor = .secondaryLabelColor
+
+            itemStack.addArrangedSubview(dot)
+            itemStack.addArrangedSubview(lbl)
+            row.addArrangedSubview(itemStack)
+        }
+        return row
+    }
+
+    private func updateData() {
+        let budget = max(1, Settings.dailyBudgetHours * 3600)
+        let today = StatsStore.shared.today
+        let weekTotal = StatsStore.shared.weekTotal
+        let avg = weekTotal / 7
+        let ratio = Double(today) / Double(budget)
+        let avgRatio = Double(avg) / Double(budget)
+        let pct = Int(ratio * 100)
+        let color = loadColor(ratio)
+
+        headlineLabel?.stringValue = "今日 \(fmtDuration(today))"
+        statusBadgeLabel?.stringValue = "\(pct)% · \(loadLabel(ratio))"
+        statusBadgeLabel?.textColor = color
+        statusBadge?.tintColor = color
+
+        kpiTodayValue?.stringValue = "\(pct)%"
+        kpiTodayValue?.textColor = color
+        kpiTodaySub?.stringValue = "每日上限 \(Settings.dailyBudgetHours) 小时"
+        kpiWeekValue?.stringValue = fmtDuration(weekTotal)
+        kpiAvgValue?.stringValue = fmtDuration(avg)
+        kpiAvgSub?.stringValue = "约占额度 \(Int(avgRatio * 100))%"
+
+        chartView?.budget = budget
+        chartView?.data = StatsStore.shared.recent(14)
+        chartView?.setAccessibilityValue(
+            "今日使用 \(fmtDuration(today))，占额度 \(pct)%，近 7 天合计 \(fmtDuration(weekTotal))"
+        )
     }
 
     func refreshIfOpen() {
         guard let w = window, w.isVisible else { return }
-        w.close()
-        window = nil
-        show()
+        updateData()
     }
 }
 
