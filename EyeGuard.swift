@@ -2,51 +2,84 @@ import AppKit
 import Foundation
 
 // ============================================================
-//  EyeGuard — 原生 macOS 用眼守护（20-20-20 + 起身拉伸 + 屏幕时长统计）
-//  零依赖 / 不联网 / 无订阅
+//  EyeGuard — 原生 macOS 用眼守护
+//  短休（远眺 20-20-20） + 长休（起身拉伸） 独立配置
+//  低功耗设计：自适应采样 / wall-clock 增量 / 睡眠停摆 / 按需重绘
+//  零依赖 · 不联网 · 无订阅
 // ============================================================
 
 // MARK: - 设置
 
+/// 一套「短休 + 长休」方案
+struct Scheme {
+    let name: String
+    let microMin: Int      // 短休间隔（分钟）
+    let microSec: Int      // 短休时长（秒）
+    let restMin: Int       // 长休间隔（分钟）
+    let restSec: Int       // 长休时长（秒）
+}
+
+let schemes: [Scheme] = [
+    Scheme(name: "20-20-20 经典", microMin: 20, microSec: 20, restMin: 45, restSec: 300),
+    Scheme(name: "番茄 25 / 5", microMin: 25, microSec: 20, restMin: 25, restSec: 300),
+    Scheme(name: "45 / 5 久坐友好", microMin: 45, microSec: 30, restMin: 45, restSec: 300),
+    Scheme(name: "90 / 10 深度工作", microMin: 45, microSec: 20, restMin: 90, restSec: 600),
+]
+
 enum Settings {
     private static let d = UserDefaults.standard
-    /// 微休息（远眺）间隔，分钟
+
+    static var microOn: Bool {
+        get { d.object(forKey: "microOn") as? Bool ?? true }
+        set { d.set(newValue, forKey: "microOn") }
+    }
+    static var restOn: Bool {
+        get { d.object(forKey: "restOn") as? Bool ?? true }
+        set { d.set(newValue, forKey: "restOn") }
+    }
     static var microIntervalMin: Int {
         get { d.object(forKey: "microIntervalMin") as? Int ?? 20 }
         set { d.set(newValue, forKey: "microIntervalMin") }
     }
-    /// 微休息时长，秒
     static var microBreakSec: Int {
         get { d.object(forKey: "microBreakSec") as? Int ?? 20 }
         set { d.set(newValue, forKey: "microBreakSec") }
     }
-    /// 长休息（起身拉伸）间隔，分钟
     static var restIntervalMin: Int {
         get { d.object(forKey: "restIntervalMin") as? Int ?? 45 }
         set { d.set(newValue, forKey: "restIntervalMin") }
     }
-    /// 长休息时长，秒
     static var restBreakSec: Int {
         get { d.object(forKey: "restBreakSec") as? Int ?? 300 }
         set { d.set(newValue, forKey: "restBreakSec") }
     }
-    /// 每日屏幕时长额度，小时（用于百分比与红黄绿）
     static var dailyBudgetHours: Int {
         get { d.object(forKey: "dailyBudgetHours") as? Int ?? 8 }
         set { d.set(newValue, forKey: "dailyBudgetHours") }
     }
-    /// 离开键盘多少秒算“已休息”
     static var idleResetSec: Int {
         get { d.object(forKey: "idleResetSec") as? Int ?? 180 }
         set { d.set(newValue, forKey: "idleResetSec") }
     }
+
+    static func apply(_ s: Scheme) {
+        microIntervalMin = s.microMin
+        microBreakSec = s.microSec
+        restIntervalMin = s.restMin
+        restBreakSec = s.restSec
+    }
+
+    static func matches(_ s: Scheme) -> Bool {
+        microIntervalMin == s.microMin && microBreakSec == s.microSec
+            && restIntervalMin == s.restMin && restBreakSec == s.restSec
+    }
 }
 
-// MARK: - 工具
+// MARK: - 小工具
 
-func fmtClock(_ s: Int) -> String {
-    let s = max(0, s)
-    return String(format: "%02d:%02d", s / 60, s % 60)
+func fmtClock(_ s: Double) -> String {
+    let v = max(0, Int(s.rounded()))
+    return String(format: "%02d:%02d", v / 60, v % 60)
 }
 
 func fmtDuration(_ s: Int) -> String {
@@ -56,7 +89,7 @@ func fmtDuration(_ s: Int) -> String {
     return m == 0 ? "\(h)小时" : "\(h)小时\(m)分"
 }
 
-/// 用眼负荷配色：<60% 绿、60-85% 橙、>=85% 红
+/// 用眼负荷：<60% 绿、60–85% 橙、>=85% 红
 func loadColor(_ ratio: Double) -> NSColor {
     switch ratio {
     case ..<0.6: return NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.45, alpha: 1)
@@ -79,20 +112,19 @@ func sparkline(_ values: [Int]) -> String {
     guard let mx = values.max(), mx > 0 else {
         return String(repeating: sparkChars[0], count: values.count)
     }
-    return values.map { v -> String in
-        let idx = min(sparkChars.count - 1, Int(Double(v) / Double(mx) * Double(sparkChars.count - 1)))
-        return sparkChars[idx]
+    return values.map { v in
+        sparkChars[min(sparkChars.count - 1, Int(Double(v) / Double(mx) * Double(sparkChars.count - 1)))]
     }.joined()
 }
 
-// MARK: - 屏幕时长统计（本地 JSON，按天）
+// MARK: - 屏幕时长统计（本地 JSON）
 
 final class StatsStore {
     static let shared = StatsStore()
 
     private var daily: [String: Int] = [:]
+    private var carry: Double = 0      // 不足 1 秒的余量
     private var dirty = 0
-    private let dir: URL
     private let file: URL
     private static let dayFmt: DateFormatter = {
         let f = DateFormatter()
@@ -102,7 +134,7 @@ final class StatsStore {
 
     private init() {
         let fm = FileManager.default
-        dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("EyeGuard", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         file = dir.appendingPathComponent("stats.json")
@@ -116,10 +148,15 @@ final class StatsStore {
 
     var today: Int { daily[Self.key()] ?? 0 }
 
-    func addSecond() {
-        daily[Self.key(), default: 0] += 1
-        dirty += 1
-        if dirty >= 15 { save() }
+    /// 批量累加（低功耗关键：每 5 秒才写一次，而不是每秒）
+    func add(seconds dt: Double) {
+        carry += dt
+        let whole = Int(carry)
+        guard whole > 0 else { return }
+        carry -= Double(whole)
+        daily[Self.key(), default: 0] += whole
+        dirty += whole
+        if dirty >= 30 { save() }
     }
 
     func save() {
@@ -131,10 +168,10 @@ final class StatsStore {
 
     func resetToday() {
         daily[Self.key()] = 0
+        carry = 0
         save()
     }
 
-    /// 最近 n 天（含今天），按日期升序
     func recent(_ n: Int) -> [(date: String, seconds: Int)] {
         var out: [(String, Int)] = []
         let cal = Calendar.current
@@ -146,11 +183,10 @@ final class StatsStore {
         return out
     }
 
-    /// 本周（近 7 天）合计
     var weekTotal: Int { recent(7).reduce(0) { $0 + $1.seconds } }
 }
 
-// MARK: - 空闲检测
+// MARK: - 空闲检测（无权限、无轮询）
 
 enum SystemState {
     static func idleSeconds() -> TimeInterval {
@@ -161,16 +197,9 @@ enum SystemState {
 
 // MARK: - 休息遮罩
 
-enum BreakKind {
-    case micro
-    case rest
-}
+enum BreakKind { case micro, rest }
 
-enum BreakResult {
-    case finished
-    case skipped
-    case postponed
-}
+enum BreakResult { case finished, skipped, postponed }
 
 let stretchSteps: [(String, String)] = [
     ("颈部侧拉", "头慢慢倒向一侧肩膀，感受对侧脖子被拉开，另一侧肩膀往下沉，保持 15 秒换边。"),
@@ -191,30 +220,31 @@ final class OverlayWindow: NSWindow {
     }
 }
 
+/// 只在遮罩显示期间才开启 1 秒定时器，平时不占任何 CPU
 final class BreakOverlay {
     private var window: OverlayWindow?
     private var timer: Timer?
-    private var remaining = 0
-    private var total = 0
+    private var remaining: Double = 0
+    private var total: Double = 1
+    private var lastShownSecond = -1
     private var countLabel: NSTextField?
     private var bar: NSProgressIndicator?
     private var stepTitle: NSTextField?
     private var stepDetail: NSTextField?
     private var stepIndex = 0
-    private var stepTicks = 0
     private var onFinish: ((BreakResult) -> Void)?
     private var kind: BreakKind = .micro
 
     var isShowing: Bool { window != nil }
 
-    func show(kind: BreakKind, seconds: Int, intervalTitle: String, onFinish: @escaping (BreakResult) -> Void) {
+    func show(kind: BreakKind, seconds: Int, subtitle: String, onFinish: @escaping (BreakResult) -> Void) {
         guard window == nil, let screen = NSScreen.main else { return }
         self.kind = kind
         self.onFinish = onFinish
-        total = max(1, seconds)
+        total = Double(max(1, seconds))
         remaining = total
+        lastShownSecond = Int(remaining)
         stepIndex = 0
-        stepTicks = 0
 
         let f = screen.frame
         let w = OverlayWindow(contentRect: f, styleMask: .borderless, backing: .buffered, defer: false)
@@ -233,9 +263,7 @@ final class BreakOverlay {
         head.alignment = .center
         head.frame = NSRect(x: 0, y: f.height * 0.66, width: f.width, height: 76)
 
-        let sub = NSTextField(labelWithString: kind == .micro
-            ? "看向 6 米以外，20 秒就够"
-            : "已经连续用眼 \(intervalTitle)，建议休息 \(fmtDuration(seconds))")
+        let sub = NSTextField(labelWithString: subtitle)
         sub.font = .systemFont(ofSize: 19)
         sub.textColor = NSColor(white: 0.70, alpha: 1)
         sub.alignment = .center
@@ -248,12 +276,13 @@ final class BreakOverlay {
         count.frame = NSRect(x: 0, y: f.height * 0.46, width: f.width, height: 110)
         countLabel = count
 
-        let p = NSProgressIndicator(frame: NSRect(x: f.width * 0.30, y: f.height * 0.44, width: f.width * 0.40, height: 6))
+        let p = NSProgressIndicator(frame: NSRect(x: f.width * 0.30, y: f.height * 0.44,
+                                                  width: f.width * 0.40, height: 6))
         p.style = .bar
         p.isIndeterminate = false
         p.minValue = 0
-        p.maxValue = Double(total)
-        p.doubleValue = Double(remaining)
+        p.maxValue = total
+        p.doubleValue = remaining
         p.controlSize = .small
         bar = p
 
@@ -302,7 +331,9 @@ final class BreakOverlay {
         NSApp.activate(ignoringOtherApps: true)
         window = w
 
+        // 唯一的 1 Hz 定时器，且仅在遮罩存活期间存在
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.15
         RunLoop.main.add(t, forMode: .common)
         timer = t
 
@@ -311,12 +342,16 @@ final class BreakOverlay {
 
     private func tick() {
         remaining -= 1
-        countLabel?.stringValue = fmtClock(remaining)
-        bar?.doubleValue = Double(max(0, remaining))
+        let sec = Int(max(0, remaining))
+        if sec != lastShownSecond {
+            lastShownSecond = sec
+            countLabel?.stringValue = fmtClock(remaining)
+            bar?.doubleValue = max(0, remaining)
+        }
 
         if kind == .rest {
-            stepTicks += 1
-            if stepTicks % 25 == 0 {
+            let elapsed = Int(total - remaining)
+            if elapsed > 0 && elapsed % 25 == 0 {
                 stepIndex = (stepIndex + 1) % stretchSteps.count
                 stepTitle?.stringValue = stretchSteps[stepIndex].0
                 stepDetail?.stringValue = stretchSteps[stepIndex].1
@@ -391,13 +426,11 @@ final class ChartView: NSView {
                 path.fill()
             }
 
-            // 日期
             let day = String(item.date.suffix(5))
             let s = NSAttributedString(string: day, attributes: labelAttrs)
             let sz = s.size()
             s.draw(at: NSPoint(x: x + (barW - sz.width) / 2, y: 14))
 
-            // 小时数
             if item.seconds > 0 {
                 let hours = String(format: "%.1f", Double(item.seconds) / 3600)
                 let hs = NSAttributedString(string: hours, attributes: labelAttrs)
@@ -429,13 +462,15 @@ final class StatsWindowController {
         let today = StatsStore.shared.today
         let ratio = Double(today) / Double(budget)
 
-        let title = NSTextField(labelWithString: "今日 \(fmtDuration(today))  ·  \(Int(ratio * 100))% 额度（\(loadLabel(ratio))）")
+        let title = NSTextField(labelWithString:
+            "今日 \(fmtDuration(today))  ·  \(Int(ratio * 100))% 额度（\(loadLabel(ratio))）")
         title.font = .systemFont(ofSize: 17, weight: .semibold)
         title.textColor = loadColor(ratio)
         title.frame = NSRect(x: 20, y: 352, width: 580, height: 24)
         root.addSubview(title)
 
-        let sub = NSTextField(labelWithString: "近 14 天（虚线 = 每日 \(Settings.dailyBudgetHours) 小时额度）　本周合计 \(fmtDuration(StatsStore.shared.weekTotal))　日均 \(fmtDuration(StatsStore.shared.weekTotal / 7))")
+        let sub = NSTextField(labelWithString:
+            "近 14 天（虚线 = 每日 \(Settings.dailyBudgetHours) 小时额度）　本周合计 \(fmtDuration(StatsStore.shared.weekTotal))　日均 \(fmtDuration(StatsStore.shared.weekTotal / 7))")
         sub.font = .systemFont(ofSize: 12)
         sub.textColor = .secondaryLabelColor
         sub.frame = NSRect(x: 20, y: 330, width: 580, height: 18)
@@ -462,74 +497,162 @@ final class StatsWindowController {
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem!
-    private var microRemaining = 0
-    private var restRemaining = 0
-    private var continuous = 0
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    // 计时状态（用 Double 承载秒，采样频率可变而不丢精度）
+    private var microLeft: Double = 0
+    private var restLeft: Double = 0
+    private var continuous: Double = 0
+
     private var paused = false
-    private var idleStreak = 0
+    private var idleHandled = false
+    private var lastSample = Date()
+
+    private var sampleTimer: Timer?
+    private var asleep = false
 
     private let overlay = BreakOverlay()
     private let statsWindow = StatsWindowController()
     private let stats = StatsStore.shared
 
+    private var statusItem: NSStatusItem!
+    private var menu: NSMenu!
     private var headerItem: NSMenuItem!
     private var microItem: NSMenuItem!
     private var restItem: NSMenuItem!
     private var streakItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
+    private var microToggle: NSMenuItem!
+    private var restToggle: NSMenuItem!
     private var sparkItem: NSMenuItem!
     private var presetItems: [NSMenuItem] = []
+    private var schemeItems: [NSMenuItem] = []
+
+    /// 菜单栏缓存：只有内容变化才重绘
+    private var lastBarKey = ""
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        resetTimers()
+        resetRound()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         buildMenu()
 
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common)
-        render()
+        registerSleepObservers()
+
+        lastSample = Date()
+        scheduleSample()
+        renderStatusBar(force: true)
+
         setupDemoHooks()
     }
 
-    // MARK: 演示 / 自检钩子（ENV: EYEGUARD_DEMO=micro|rest, EYEGUARD_DEMO_SEC, EYEGUARD_DEMO_STATS）
-    private func setupDemoHooks() {
-        let env = ProcessInfo.processInfo.environment
-        if let demo = env["EYEGUARD_DEMO"] {
-            let secs = Int(env["EYEGUARD_DEMO_SEC"] ?? "") ?? 6
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                guard let self else { return }
-                let kind: BreakKind = demo == "micro" ? .micro : .rest
-                self.overlay.show(kind: kind, seconds: secs, intervalTitle: "\(Settings.restIntervalMin)分钟") { _ in
-                    self.render()
-                }
-            }
-        }
-        if env["EYEGUARD_DEMO_STATS"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.statsWindow.show()
-            }
-        }
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationWillTerminate(_ note: Notification) {
         stats.save()
     }
 
-    private func resetTimers() {
-        microRemaining = Settings.microIntervalMin * 60
-        restRemaining = Settings.restIntervalMin * 60
+    // MARK: 计时
+
+    private func resetRound() {
+        microLeft = Double(Settings.microIntervalMin * 60)
+        restLeft = Double(Settings.restIntervalMin * 60)
         continuous = 0
+    }
+
+    /// 下一次采样的间隔：平时 5 秒（省电），临近提醒时降到 1 秒（不误点）
+    /// 用单次定时器链 + tolerance，交给系统合并唤醒，避免 1 Hz 常驻占用
+    private func scheduleSample() {
+        sampleTimer?.invalidate()
+        guard !asleep, !overlay.isShowing else { return }
+
+        var gap = Double.infinity
+        if Settings.microOn { gap = min(gap, microLeft) }
+        if Settings.restOn { gap = min(gap, restLeft) }
+
+        let interval: Double = gap < 60 ? 1.0 : 5.0
+        let t = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.sample()
+            self.scheduleSample()
+        }
+        t.tolerance = interval * 0.2
+        RunLoop.main.add(t, forMode: .common)
+        sampleTimer = t
+    }
+
+    private func sample() {
+        let now = Date()
+        // 用墙钟差值累计，App Nap / 定时器漂移都不会导致计时变慢
+        let dt = min(max(now.timeIntervalSince(lastSample), 0), 30)
+        lastSample = now
+
+        if overlay.isShowing { return }
+
+        let idle = SystemState.idleSeconds()
+        if idle > Double(Settings.idleResetSec) {
+            // 人不在 = 已经休息过：不累计，且把两轮计时都重置
+            if !idleHandled {
+                idleHandled = true
+                resetRound()
+                renderStatusBar()
+            }
+            return
+        }
+        idleHandled = false
+
+        guard !paused else { return }
+
+        stats.add(seconds: dt)
+        continuous += dt
+
+        if Settings.restOn {
+            restLeft -= dt
+            if restLeft <= 0 { fireBreak(.rest); return }
+        }
+        if Settings.microOn {
+            microLeft -= dt
+            if microLeft <= 0 { fireBreak(.micro); return }
+        }
+        renderStatusBar()
+    }
+
+    // MARK: 睡眠 / 锁屏
+
+    private func registerSleepObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.willSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            nc.addObserver(self, selector: #selector(systemSleeping), name: name, object: nil)
+        }
+        for name in [NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.didWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            nc.addObserver(self, selector: #selector(systemWoke), name: name, object: nil)
+        }
+    }
+
+    @objc private func systemSleeping() {
+        asleep = true
+        sampleTimer?.invalidate()
+        sampleTimer = nil
+        stats.save()
+    }
+
+    @objc private func systemWoke() {
+        guard asleep else { return }
+        asleep = false
+        resetRound()
+        lastSample = Date()
+        scheduleSample()
+        renderStatusBar(force: true)
     }
 
     // MARK: 菜单
 
     private func buildMenu() {
-        let menu = NSMenu()
+        menu = NSMenu()
+        menu.delegate = self
 
         headerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
@@ -537,19 +660,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         sparkItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         sparkItem.isEnabled = false
-        sparkItem.attributedTitle = NSAttributedString(string: "", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
         menu.addItem(sparkItem)
         menu.addItem(.separator())
 
         microItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        microItem.isEnabled = false
+        microItem.isEnabled = true
+        microItem.target = self
+        microItem.action = #selector(microNow)
         menu.addItem(microItem)
 
         restItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        restItem.isEnabled = false
+        restItem.isEnabled = true
+        restItem.target = self
+        restItem.action = #selector(restNow)
         menu.addItem(restItem)
 
         streakItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -557,40 +680,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(streakItem)
         menu.addItem(.separator())
 
-        menu.addItem(action("立即远眺 20 秒", #selector(microNow), "b"))
-        menu.addItem(action("立即起身拉伸", #selector(restNow), "l"))
-        pauseItem = action("暂停计时", #selector(togglePause), "p")
-        menu.addItem(pauseItem)
-        menu.addItem(action("重置本轮计时", #selector(resetRound), "r"))
         menu.addItem(action("打开统计面板…", #selector(openStats), "s"))
         menu.addItem(action("重置今日统计", #selector(resetToday), ""))
         menu.addItem(.separator())
 
-        // 微休息间隔
-        let m1 = NSMenuItem(title: "远眺间隔", action: nil, keyEquivalent: "")
-        m1.submenu = presetMenu([20, 25, 30, 45], unit: "分钟", action: #selector(setMicroInterval(_:)), group: "microInt")
-        menu.addItem(m1)
+        // 方案
+        let schemeRoot = NSMenuItem(title: "方案（短休 + 长休）", action: nil, keyEquivalent: "")
+        let schemeMenu = NSMenu()
+        for (i, s) in schemes.enumerated() {
+            let it = NSMenuItem(title: "\(s.name)　\(s.microMin)分/\(s.microSec)秒 + \(s.restMin)分/\(fmtDuration(s.restSec))",
+                                action: #selector(pickScheme(_:)), keyEquivalent: "")
+            it.tag = i
+            it.target = self
+            schemeMenu.addItem(it)
+            schemeItems.append(it)
+        }
+        schemeRoot.submenu = schemeMenu
+        menu.addItem(schemeRoot)
 
-        // 微休息时长
-        let m2 = NSMenuItem(title: "远眺时长", action: nil, keyEquivalent: "")
-        m2.submenu = presetMenu([20, 30, 40, 60], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
-        menu.addItem(m2)
+        // 开关
+        microToggle = action("启用短休（远眺）", #selector(toggleMicro), "")
+        restToggle = action("启用长休（起身）", #selector(toggleRest), "")
+        menu.addItem(microToggle)
+        menu.addItem(restToggle)
 
-        // 长休息间隔
-        let m3 = NSMenuItem(title: "起身间隔", action: nil, keyEquivalent: "")
-        m3.submenu = presetMenu([45, 60, 90], unit: "分钟", action: #selector(setRestInterval(_:)), group: "restInt")
-        menu.addItem(m3)
+        // 细调
+        let s1 = NSMenuItem(title: "短休间隔", action: nil, keyEquivalent: "")
+        s1.submenu = presetMenu([15, 20, 25, 30, 45], unit: "分钟", action: #selector(setMicroInterval(_:)), group: "microInt")
+        menu.addItem(s1)
 
-        // 长休息时长
-        let m4 = NSMenuItem(title: "起身时长", action: nil, keyEquivalent: "")
-        m4.submenu = presetMenu([180, 300, 600], unit: "秒", action: #selector(setRestBreak(_:)), group: "restSec")
-        menu.addItem(m4)
+        let s2 = NSMenuItem(title: "短休时长", action: nil, keyEquivalent: "")
+        s2.submenu = presetMenu([20, 30, 40, 60], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
+        menu.addItem(s2)
 
-        // 每日额度
-        let m5 = NSMenuItem(title: "每日屏幕额度", action: nil, keyEquivalent: "")
-        m5.submenu = presetMenu([6, 8, 10, 12], unit: "小时", action: #selector(setBudget(_:)), group: "budget")
-        menu.addItem(m5)
+        let s3 = NSMenuItem(title: "长休间隔", action: nil, keyEquivalent: "")
+        s3.submenu = presetMenu([30, 45, 60, 90], unit: "分钟", action: #selector(setRestInterval(_:)), group: "restInt")
+        menu.addItem(s3)
 
+        let s4 = NSMenuItem(title: "长休时长", action: nil, keyEquivalent: "")
+        s4.submenu = presetMenu([180, 300, 600], unit: "秒", action: #selector(setRestBreak(_:)), group: "restSec")
+        menu.addItem(s4)
+
+        let s5 = NSMenuItem(title: "每日屏幕额度", action: nil, keyEquivalent: "")
+        s5.submenu = presetMenu([6, 8, 10, 12], unit: "小时", action: #selector(setBudget(_:)), group: "budget")
+        menu.addItem(s5)
+
+        menu.addItem(.separator())
+        pauseItem = action("暂停计时", #selector(togglePause), "p")
+        menu.addItem(pauseItem)
+        menu.addItem(action("重置本轮计时", #selector(resetRoundAction), "r"))
         menu.addItem(.separator())
         menu.addItem(action("退出 EyeGuard", #selector(quit), "q"))
 
@@ -626,114 +764,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "budget": Settings.dailyBudgetHours,
         ]
         for it in presetItems {
-            guard let group = it.representedObject as? String else { continue }
-            it.state = (it.tag == current[group]) ? .on : .off
+            guard let g = it.representedObject as? String else { continue }
+            it.state = (it.tag == current[g]) ? .on : .off
         }
+        for (i, it) in schemeItems.enumerated() {
+            it.state = Settings.matches(schemes[i]) ? .on : .off
+        }
+        microToggle?.state = Settings.microOn ? .on : .off
+        restToggle?.state = Settings.restOn ? .on : .off
         pauseItem?.title = paused ? "继续计时" : "暂停计时"
+        refreshMenuText()
     }
 
-    // MARK: 主循环
-
-    private func tick() {
-        let idle = SystemState.idleSeconds()
-
-        if overlay.isShowing {
-            render()
-            return
-        }
-
-        if idle > Double(Settings.idleResetSec) {
-            // 人不在：不累计屏幕时长，视为一次休息
-            idleStreak += 1
-            if idleStreak == 3 {
-                continuous = 0
-                microRemaining = Settings.microIntervalMin * 60
-                restRemaining = Settings.restIntervalMin * 60
-            }
-            render()
-            return
-        }
-        idleStreak = 0
-
-        guard !paused else { render(); return }
-
-        stats.addSecond()
-        continuous += 1
-        microRemaining -= 1
-        restRemaining -= 1
-
-        if restRemaining <= 0 {
-            fireBreak(.rest)
-            return
-        }
-        if microRemaining <= 0 {
-            fireBreak(.micro)
-            return
-        }
-        render()
-    }
-
-    private func fireBreak(_ kind: BreakKind) {
-        let intervalTitle = kind == .micro
-            ? fmtDuration(Settings.microIntervalMin * 60)
-            : fmtDuration(Settings.restIntervalMin * 60)
-        let secs = kind == .micro ? Settings.microBreakSec : Settings.restBreakSec
-
-        overlay.show(kind: kind, seconds: secs, intervalTitle: intervalTitle) { [weak self] result in
-            guard let self else { return }
-            switch (kind, result) {
-            case (.micro, _):
-                self.microRemaining = Settings.microIntervalMin * 60
-            case (.rest, .postponed):
-                self.restRemaining = 300
-            case (.rest, _):
-                self.restRemaining = Settings.restIntervalMin * 60
-                self.continuous = 0
-                self.microRemaining = Settings.microIntervalMin * 60
-            }
-            self.statsWindow.refreshIfOpen()
-            self.render()
-        }
-        render()
-    }
-
-    private func render() {
+    /// 菜单文本只在打开菜单时刷新 —— 平时不做无用渲染
+    private func refreshMenuText() {
+        guard menu != nil else { return }
         let budget = max(1, Settings.dailyBudgetHours * 3600)
         let ratio = Double(stats.today) / Double(budget)
-        let pct = Int(ratio * 100)
 
-        // 菜单栏：百分比 + 负荷配色
-        let bar: String
-        if overlay.isShowing {
-            bar = "⏸ 休息中"
-        } else if paused {
-            bar = "⏸ \(pct)%"
-        } else {
-            bar = "● \(pct)%"
-        }
-        statusItem.button?.attributedTitle = NSAttributedString(string: bar, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: overlay.isShowing || paused ? NSColor.secondaryLabelColor : loadColor(ratio),
-        ])
-        statusItem.button?.toolTip = "今日屏幕 \(fmtDuration(stats.today)) / 额度 \(Settings.dailyBudgetHours) 小时（\(pct)%）"
-
-        headerItem.title = "今日 \(fmtDuration(stats.today)) · 额度 \(Int(ratio * 100))% · \(loadLabel(ratio))"
-        headerItem.attributedTitle = NSAttributedString(string: headerItem.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: loadColor(ratio),
-        ])
+        headerItem.attributedTitle = NSAttributedString(
+            string: "今日 \(fmtDuration(stats.today)) · 额度 \(Int(ratio * 100))% · \(loadLabel(ratio))",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: loadColor(ratio),
+            ])
 
         let week = stats.recent(7)
         sparkItem.attributedTitle = NSAttributedString(
-            string: "近 7 天 " + sparkline(week.map { $0.seconds }) + "  日均 " + fmtDuration(stats.weekTotal / 7),
+            string: "近 7 天 " + sparkline(week.map { $0.seconds }) + "　日均 " + fmtDuration(stats.weekTotal / 7),
             attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
                 .foregroundColor: NSColor.secondaryLabelColor,
             ])
 
-        microItem.title = "距离远眺　\(fmtClock(microRemaining))（每 \(Settings.microIntervalMin) 分钟 / \(Settings.microBreakSec) 秒）"
-        restItem.title = "距离起身　\(fmtClock(restRemaining))（每 \(Settings.restIntervalMin) 分钟 / \(fmtDuration(Settings.restBreakSec))）"
-        streakItem.title = "已连续用眼 \(fmtDuration(continuous)) · 今日按 \(pct)% 计"
+        if Settings.microOn {
+            microItem.title = "远眺　还剩 \(fmtClock(microLeft))　（每 \(Settings.microIntervalMin) 分 / \(Settings.microBreakSec) 秒，点此立即远眺）"
+        } else {
+            microItem.title = "远眺　已关闭"
+        }
+        if Settings.restOn {
+            restItem.title = "起身　还剩 \(fmtClock(restLeft))　（每 \(Settings.restIntervalMin) 分 / \(fmtDuration(Settings.restBreakSec))，点此立即拉伸）"
+        } else {
+            restItem.title = "起身　已关闭"
+        }
+        streakItem.title = "已连续用眼 \(fmtDuration(Int(continuous)))"
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshMenuText()
+    }
+
+    // MARK: 渲染
+
+    private func renderStatusBar(force: Bool = false) {
+        let budget = max(1, Settings.dailyBudgetHours * 3600)
+        let ratio = Double(stats.today) / Double(budget)
+        let pct = Int(ratio * 100)
+
+        let text: String
+        let color: NSColor
+        if overlay.isShowing {
+            text = "🌿 休息中"
+            color = NSColor.secondaryLabelColor
+        } else if paused {
+            text = "⏸ \(pct)%"
+            color = NSColor.secondaryLabelColor
+        } else {
+            text = "● \(pct)%"
+            color = loadColor(ratio)
+        }
+
+        // 键包含颜色档位，避免阈值切换时漏刷
+        let key = "\(text)|\(Int(ratio * 100))|\(ratio < 0.6 ? 0 : (ratio < 0.85 ? 1 : 2))"
+        guard force || key != lastBarKey else { return }
+        lastBarKey = key
+
+        statusItem.button?.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: color,
+        ])
+        statusItem.button?.toolTip =
+            "今日屏幕 \(fmtDuration(stats.today)) / \(Settings.dailyBudgetHours) 小时（\(pct)%）\n"
+            + "远眺还剩 \(fmtClock(microLeft)) · 起身还剩 \(fmtClock(restLeft))"
+    }
+
+    // MARK: 触发休息
+
+    private func fireBreak(_ kind: BreakKind) {
+        let secs = kind == .micro ? Settings.microBreakSec : Settings.restBreakSec
+        let subtitle = kind == .micro
+            ? "看向 6 米以外，\(secs) 秒就够"
+            : "已经连续用眼 \(Settings.restIntervalMin) 分钟，建议起身 \(fmtDuration(secs))"
+
+        sampleTimer?.invalidate()
+        sampleTimer = nil
+
+        overlay.show(kind: kind, seconds: secs, subtitle: subtitle) { [weak self] result in
+            guard let self else { return }
+            switch (kind, result) {
+            case (.micro, _):
+                self.microLeft = Double(Settings.microIntervalMin * 60)
+            case (.rest, .postponed):
+                self.restLeft = 300
+            case (.rest, _):
+                self.restLeft = Double(Settings.restIntervalMin * 60)
+                self.continuous = 0
+                self.microLeft = Double(Settings.microIntervalMin * 60)
+            }
+            self.statsWindow.refreshIfOpen()
+            self.lastSample = Date()
+            self.renderStatusBar(force: true)
+            self.scheduleSample()
+        }
+        lastBarKey = ""
+        renderStatusBar(force: true)
     }
 
     // MARK: 动作
@@ -744,56 +888,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func togglePause() {
         paused.toggle()
         refreshStates()
-        render()
+        renderStatusBar(force: true)
     }
 
-    @objc private func resetRound() {
-        resetTimers()
+    @objc private func resetRoundAction() {
+        resetRound()
         paused = false
         refreshStates()
-        render()
+        renderStatusBar(force: true)
     }
 
-    @objc private func openStats() {
-        statsWindow.show()
+    @objc private func toggleMicro() {
+        Settings.microOn.toggle()
+        if Settings.microOn { microLeft = Double(Settings.microIntervalMin * 60) }
+        refreshStates()
+        scheduleSample()
     }
+
+    @objc private func toggleRest() {
+        Settings.restOn.toggle()
+        if Settings.restOn { restLeft = Double(Settings.restIntervalMin * 60) }
+        refreshStates()
+        scheduleSample()
+    }
+
+    @objc private func pickScheme(_ sender: NSMenuItem) {
+        guard schemes.indices.contains(sender.tag) else { return }
+        Settings.apply(schemes[sender.tag])
+        resetRound()
+        refreshStates()
+        scheduleSample()
+        renderStatusBar(force: true)
+    }
+
+    @objc private func openStats() { statsWindow.show() }
 
     @objc private func resetToday() {
         stats.resetToday()
         statsWindow.refreshIfOpen()
-        render()
+        renderStatusBar(force: true)
     }
 
     @objc private func setMicroInterval(_ s: NSMenuItem) {
         Settings.microIntervalMin = s.tag
-        microRemaining = s.tag * 60
-        refreshStates(); render()
+        microLeft = Double(s.tag * 60)
+        refreshStates(); scheduleSample(); renderStatusBar(force: true)
     }
 
     @objc private func setMicroBreak(_ s: NSMenuItem) {
         Settings.microBreakSec = s.tag
-        refreshStates(); render()
+        refreshStates(); renderStatusBar(force: true)
     }
 
     @objc private func setRestInterval(_ s: NSMenuItem) {
         Settings.restIntervalMin = s.tag
-        restRemaining = s.tag * 60
-        refreshStates(); render()
+        restLeft = Double(s.tag * 60)
+        refreshStates(); scheduleSample(); renderStatusBar(force: true)
     }
 
     @objc private func setRestBreak(_ s: NSMenuItem) {
         Settings.restBreakSec = s.tag
-        refreshStates(); render()
+        refreshStates(); renderStatusBar(force: true)
     }
 
     @objc private func setBudget(_ s: NSMenuItem) {
         Settings.dailyBudgetHours = s.tag
-        refreshStates(); render()
+        refreshStates(); renderStatusBar(force: true)
     }
 
     @objc private func quit() {
         stats.save()
         NSApp.terminate(nil)
+    }
+
+    // MARK: 演示 / 自检（ENV 钩子）
+
+    private func setupDemoHooks() {
+        let env = ProcessInfo.processInfo.environment
+        if let demo = env["EYEGUARD_DEMO"] {
+            let secs = Int(env["EYEGUARD_DEMO_SEC"] ?? "") ?? 6
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                let kind: BreakKind = demo == "micro" ? .micro : .rest
+                self.overlay.show(kind: kind, seconds: secs,
+                                  subtitle: "自检模式：\(secs) 秒后自动结束") { _ in
+                    self.lastSample = Date()
+                    self.renderStatusBar(force: true)
+                    self.scheduleSample()
+                }
+            }
+        }
+        if env["EYEGUARD_DEMO_STATS"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.statsWindow.show()
+            }
+        }
     }
 }
 
