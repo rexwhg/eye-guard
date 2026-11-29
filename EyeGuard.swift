@@ -2193,10 +2193,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         // 常用操作：立即休息与计时控制
-        microItem = action("", #selector(microNow), "", symbol: "eye")
+        microItem = action("", #selector(microNow), "b", symbol: "eye")
         menu.addItem(microItem)
 
-        restItem = action("", #selector(restNow), "", symbol: "figure.walk")
+        restItem = action("", #selector(restNow), "l", symbol: "figure.walk")
         menu.addItem(restItem)
 
         pauseItem = action("暂停计时", #selector(togglePause), "p", symbol: "pause.circle")
@@ -2701,6 +2701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func setBudget(_ s: NSMenuItem) {
         Settings.dailyBudgetHours = s.tag
         refreshStates(); renderStatusBar(force: true)
+        statsWindow.refreshIfOpen()
     }
 
     @objc private func quit() {
