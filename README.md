@@ -31,6 +31,41 @@
 | 45 / 5 久坐友好 | 45 分 / 30 秒 | 45 分 / 5 分 |
 | 90 / 10 深度工作 | 45 分 / 20 秒 | 90 分 / 10 分 |
 
+## 休息提示方式（三档）
+
+| 方式 | 行为 |
+|---|---|
+| 全屏遮罩（强制） | 默认。所有显示器一起盖住，必须按 Esc 才能跳过 |
+| 通知中心（温和） | 只发系统通知 / 右上角 HUD 浮窗，不抢屏幕、不打断会议 |
+| 混合：短休通知 + 长休全屏 | 20 分钟那次只轻推一下，45 分钟那次认真起来 |
+
+温和模式点击通知的「现在休息」可随时升级成全屏引导；未授权通知权限时自动回退到内置 HUD 浮窗（零权限依赖）。
+
+## 拉伸指令（可编辑 JSON）
+
+首次启动自动生成 `~/Library/Application Support/EyeGuard/steps.json`，改完保存即生效（菜单里也有「重新加载 / 恢复内置默认」）：
+
+```json
+{
+  "version": 1,
+  "steps": [
+    {
+      "title": "颈部侧拉",
+      "detail": "头慢慢倒向一侧肩膀，感受对侧脖子被拉开，另一侧肩膀往下沉，保持 15 秒换边。",
+      "seconds": 25
+    }
+  ]
+}
+```
+
+- `title` / `detail` 必填，`seconds` 是该条指令在长休遮罩里停留的秒数（默认 25，最小 5）。
+- 数组顺序即播放顺序，长休时长不够就只播前几条，够就循环。
+- JSON 写坏时自动回退到内置 8 条，并在菜单里显示解析错误原因，不会静默失效。
+
+## 多显示器
+
+长休遮罩会同时覆盖**所有**显示器（每块屏独立窗口，`level = .screenSaver`），主屏放按钮，副屏只放倒计时与拉伸指令。
+
 ## 用眼负荷百分比
 
 菜单栏常驻显示今日屏幕时长占「每日额度」的比例，按阈值换色：
@@ -48,6 +83,7 @@
 - 按天累计，只记总时长（不记录窗口标题、内容、键击）。
 - 菜单内：近 7 天 sparkline + 日均。
 - 统计面板（`⌘S`）：近 14 天柱状图，柱子按负荷上色，虚线为每日额度参考线，附本周合计与日均。
+- **导出 CSV**（`⌘E`）：`date,seconds,hours,percent_of_budget,level`，一次导出全部历史，导出后在 Finder 中定位。
 - 数据在 `~/Library/Application Support/EyeGuard/stats.json`，纯本地 JSON，随时可删。
 
 ## 低功耗设计
@@ -63,6 +99,7 @@
 | 遮罩即定时器 | 唯一的 1 Hz 定时器只在遮罩存活期间存在，结束立刻 `invalidate` |
 | 无权限轮询 | 空闲判定用 `CGEventSource.secondsSinceLastEventType`，不需要辅助功能授权 |
 | 无网络 | 没有 URLSession，没有 SDK，不申请任何网络 entitlement |
+| JSON 热加载 | `steps.json` 只在打开菜单 / 开始休息时比一次 mtime，无文件监听、无轮询 |
 
 实测（macOS，Apple Silicon，静置 60 秒）：
 
@@ -113,6 +150,7 @@ swiftc -O -o EyeGuard EyeGuard.swift -framework AppKit && ./EyeGuard
 | `⌘P` | 暂停 / 继续 |
 | `⌘R` | 重置本轮计时 |
 | `⌘S` | 统计面板 |
+| `⌘E` | 导出 CSV |
 | `Esc` | 跳过当前遮罩 |
 
 ## 自检 / 演示
@@ -121,6 +159,8 @@ swiftc -O -o EyeGuard EyeGuard.swift -framework AppKit && ./EyeGuard
 EYEGUARD_DEMO=rest  EYEGUARD_DEMO_SEC=8 ./dist/EyeGuard.app/Contents/MacOS/EyeGuard  # 2 秒后弹 8 秒长休遮罩
 EYEGUARD_DEMO=micro ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                      # 短休遮罩
 EYEGUARD_DEMO_STATS=1 ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                    # 直接开统计面板
+EYEGUARD_DEMO=gentle ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                     # 温和模式（通知 / HUD）
+EYEGUARD_DEMO_CSV=/tmp/eg.csv ./dist/EyeGuard.app/Contents/MacOS/EyeGuard            # 直接导出 CSV
 ```
 
 ## 实现要点
