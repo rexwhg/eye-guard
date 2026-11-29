@@ -23,10 +23,11 @@ struct Scheme {
 }
 
 let schemes: [Scheme] = [
-    Scheme(name: "20-20-20 经典", microMin: 20, microSec: 20, restMin: 45, restSec: 300),
-    Scheme(name: "番茄 25 / 5", microMin: 25, microSec: 20, restMin: 25, restSec: 300),
-    Scheme(name: "45 / 5 久坐友好", microMin: 45, microSec: 30, restMin: 45, restSec: 300),
-    Scheme(name: "90 / 10 深度工作", microMin: 45, microSec: 20, restMin: 90, restSec: 600),
+    Scheme(name: "20-20-20 经典（20 秒）", microMin: 20, microSec: 20, restMin: 45, restSec: 300),
+    Scheme(name: "20-20-20 · 一分钟版", microMin: 20, microSec: 50, restMin: 45, restSec: 300),
+    Scheme(name: "番茄 25 / 5", microMin: 25, microSec: 45, restMin: 25, restSec: 300),
+    Scheme(name: "45 / 5 久坐友好", microMin: 45, microSec: 50, restMin: 45, restSec: 300),
+    Scheme(name: "90 / 10 深度工作", microMin: 45, microSec: 50, restMin: 90, restSec: 600),
 ]
 
 // MARK: - 休息提示方式
@@ -55,7 +56,7 @@ enum Settings {
         set { d.set(newValue, forKey: "microIntervalMin") }
     }
     static var microBreakSec: Int {
-        get { d.object(forKey: "microBreakSec") as? Int ?? 20 }
+        get { d.object(forKey: "microBreakSec") as? Int ?? 50 }
         set { d.set(newValue, forKey: "microBreakSec") }
     }
     static var restIntervalMin: Int {
@@ -391,27 +392,67 @@ final class StepsStore {
     private(set) var loadedMtime: Date?
     let file: URL
 
+    static let defaultsVersion = 2
+
     static let fallback: [StretchStep] = [
-        StretchStep(title: "颈部侧拉", detail: "头慢慢倒向一侧肩膀，感受对侧脖子被拉开，另一侧肩膀往下沉，保持 15 秒换边。", seconds: 25),
-        StretchStep(title: "肩胛骨后收", detail: "双手放在大腿上，肩胛骨像夹住一支笔一样往中间收，挺胸，保持 10 秒，重复 5 次。", seconds: 25),
-        StretchStep(title: "站起转身", detail: "站起来，双手叉腰，身体向左转到底停 5 秒，再向右转到底，各做 5 次。", seconds: 25),
-        StretchStep(title: "手腕伸展", detail: "手臂前伸、掌心朝外，另一只手把指尖往身体方向带，保持 20 秒换手。", seconds: 25),
-        StretchStep(title: "远眺 20 英尺", detail: "走到窗边，找 6 米以外的一个点盯住，不眨眼地看 20 秒，让睫状肌彻底松开。", seconds: 25),
-        StretchStep(title: "髋屈肌拉伸", detail: "单膝跪地成弓步，重心前移，感受后腿髋部前侧拉伸，保持 20 秒换腿。", seconds: 25),
-        StretchStep(title: "深呼吸 4-7-8", detail: "吸气 4 秒、憋 7 秒、呼气 8 秒，做 4 轮，顺手把肩膀耸一下再放下。", seconds: 25),
-        StretchStep(title: "眼球转动", detail: "闭眼，眼球顺时针转 5 圈、逆时针 5 圈，动作要慢，转完轻轻按压眼眶。", seconds: 25),
+        StretchStep(title: "颈部 + 肩绕环",
+                    detail: "站起来，肩膀向后绕 10 圈、再向前绕 10 圈；然后把头慢慢倒向一侧肩膀，另一侧肩膀往下沉，保持 15 秒换边。",
+                    seconds: 25),
+        StretchStep(title: "站姿体侧伸展",
+                    detail: "双脚与肩同宽，右手举过头顶向左侧弯，感受右侧腰和肋骨被拉开，保持 20 秒换边。",
+                    seconds: 25),
+        StretchStep(title: "开胸扩肩",
+                    detail: "双手在身后交握、手臂伸直向后下方拉，挺胸、下巴微收、肩胛骨往中间收，保持 25 秒。",
+                    seconds: 25),
+        StretchStep(title: "髋屈肌弓步",
+                    detail: "单膝跪地成弓步（膝下可垫个靠垫），收紧臀部、重心前移，感受后腿髋部前侧被拉开，保持 35 秒换腿。",
+                    seconds: 35),
+        StretchStep(title: "站姿腿后侧",
+                    detail: "一条腿向前伸直、脚跟着地，背挺直向前折髋（不是弯腰），感受大腿后侧被拉开，保持 35 秒换腿。",
+                    seconds: 35),
+        StretchStep(title: "大腿前侧 + 小腿",
+                    detail: "单手扶墙，另一只手抓同侧脚踝往臀部贴、膝盖朝下，保持 25 秒换腿；再靠墙做 15 次提踵。",
+                    seconds: 30),
+        StretchStep(title: "臀肌 4 字拉伸",
+                    detail: "坐下或仰卧，一条腿脚踝架在对侧膝盖上，背挺直向前倾到有拉伸感，保持 35 秒换边。",
+                    seconds: 35),
+        StretchStep(title: "深蹲 + 远眺收尾",
+                    detail: "做 10 次慢速深蹲（膝盖不内扣、脚掌踩稳），然后走到窗边找 6 米以外的点盯住 20 秒。",
+                    seconds: 30),
     ]
+
+    /// v1 内置默认的标题（用于判断用户是否从未改过，从而安全升级）
+    private static let legacyV1Titles = [
+        "颈部侧拉", "肩胛骨后收", "站起转身", "手腕伸展",
+        "远眺 20 英尺", "髋屈肌拉伸", "深呼吸 4-7-8", "眼球转动",
+    ]
+
+    struct StepSlot {
+        let index: Int
+        let seconds: Int
+    }
 
     private init() {
         file = appSupportDir().appendingPathComponent("steps.json")
         if !FileManager.default.fileExists(atPath: file.path) {
             writeDefaults()
+        } else {
+            upgradeLegacyDefaultsIfNeeded()
         }
         reload(force: true)
     }
 
+    /// 老版本写下的内置默认 → 换成 v2（用户自己改过的文件绝不动）
+    private func upgradeLegacyDefaultsIfNeeded() {
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode(StepsFile.self, from: data) else { return }
+        guard (decoded.version ?? 1) < Self.defaultsVersion else { return }
+        guard decoded.steps.map({ $0.title }) == Self.legacyV1Titles else { return }
+        writeDefaults()
+    }
+
     private func writeDefaults() {
-        let payload = StepsFile(version: 1, steps: Self.fallback)
+        let payload = StepsFile(version: Self.defaultsVersion, steps: Self.fallback)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         if let data = try? enc.encode(payload) {
@@ -474,6 +515,38 @@ final class StepsStore {
 
     func duration(_ i: Int) -> Int {
         max(5, step(i).seconds ?? 25)
+    }
+
+    /// 把整段长休时间按权重分给每一条指令 —— 保证「所有指令都过一遍」
+    func schedule(totalSeconds: Int) -> [StepSlot] {
+        schedule(order: (0..<steps.count).map { $0 }, totalSeconds: totalSeconds, minEach: 8)
+    }
+
+    /// 手动切换后从指定指令起重排（仍覆盖所有指令）
+    func scheduleFrom(index: Int, totalSeconds: Int) -> [StepSlot] {
+        let n = steps.count
+        guard n > 0 else { return [] }
+        return schedule(order: (0..<n).map { (index + $0) % n }, totalSeconds: totalSeconds, minEach: 6)
+    }
+
+    private func schedule(order: [Int], totalSeconds: Int, minEach: Int) -> [StepSlot] {
+        let n = order.count
+        guard n > 0 else { return [] }
+        let total = max(n * minEach, totalSeconds)
+        let sum = max(1.0, order.reduce(0.0) { $0 + Double(max(1, steps[$1].seconds ?? 25)) })
+        var slots: [StepSlot] = []
+        var left = total
+        for (k, idx) in order.enumerated() {
+            let restSteps = n - k - 1
+            var sec = (k == n - 1)
+                ? left
+                : Int((Double(total) * Double(max(1, steps[idx].seconds ?? 25)) / sum).rounded())
+            sec = min(sec, left - restSteps * minEach)
+            sec = max(minEach, sec)
+            left -= sec
+            slots.append(StepSlot(index: idx, seconds: sec))
+        }
+        return slots
     }
 }
 
@@ -758,6 +831,8 @@ final class BreakOverlay {
     private var stepPanels: [StepPanelRefs] = []
     private var stepIndex = 0
     private var stepElapsed = 0
+    private var slots: [StepsStore.StepSlot] = []
+    private var currentSlot: StepsStore.StepSlot?
     private var onFinish: ((BreakResult) -> Void)?
     private var kind: BreakKind = .micro
 
@@ -772,8 +847,19 @@ final class BreakOverlay {
         lastShownSecond = Int(remaining)
         stepIndex = 0
         stepElapsed = 0
+        slots = []
+        currentSlot = nil
 
         StepsStore.shared.reloadIfChanged()
+
+        // 长休：把整段时间分给所有指令，一条都不漏
+        if kind == .rest {
+            slots = StepsStore.shared.schedule(totalSeconds: Int(total))
+            if !slots.isEmpty {
+                currentSlot = slots.removeFirst()
+                stepIndex = currentSlot?.index ?? 0
+            }
+        }
 
         let screens = NSScreen.screens.isEmpty ? (NSScreen.main.map { [$0] } ?? []) : NSScreen.screens
         for (idx, screen) in screens.enumerated() {
@@ -785,6 +871,8 @@ final class BreakOverlay {
         t.tolerance = 0.15
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        if kind == .rest { applyCurrentStep(animated: false) }
 
         NSSound(named: kind == .micro ? "Purr" : "Submarine")?.play()
     }
@@ -1059,27 +1147,33 @@ final class BreakOverlay {
         ])
     }
 
-    private func advanceStep(by delta: Int) {
-        let totalSteps = max(1, StepsStore.shared.steps.count)
-        guard totalSteps > 1 else { return }
-        stepElapsed = 0
-        stepIndex = (stepIndex + delta % totalSteps + totalSteps) % totalSteps
-        let s = StepsStore.shared.step(stepIndex)
-        let num = stepIndex + 1
+    private func applyCurrentStep(animated: Bool) {
+        guard let slot = currentSlot else { return }
+        let n = max(1, StepsStore.shared.steps.count)
+        let s = StepsStore.shared.step(slot.index)
+        let num = slot.index + 1
+        let badge = "第 \(num) / 共 \(n) 条 · 本条约 \(slot.seconds) 秒"
+
+        let apply = { [weak self] in
+            guard let self else { return }
+            for panel in self.stepPanels {
+                panel.titleLabel.stringValue = s.title
+                panel.badgeLabel.stringValue = badge
+                panel.detailLabel.attributedStringValue = self.formattedStepDetail(s.detail)
+                panel.cardView.setAccessibilityLabel("拉伸指令，第 \(num) 条，共 \(n) 条，约 \(slot.seconds) 秒")
+                panel.cardView.setAccessibilityValue("\(s.title)：\(s.detail)")
+            }
+        }
+
+        guard animated, !stepPanels.isEmpty else { apply(); return }
 
         for panel in stepPanels {
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 panel.contentContainer.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                guard let self else { return }
-                panel.titleLabel.stringValue = s.title
-                panel.badgeLabel.stringValue = "第 \(num) / 共 \(totalSteps) 条"
-                panel.detailLabel.attributedStringValue = self.formattedStepDetail(s.detail)
-                panel.cardView.setAccessibilityLabel("拉伸指令，第 \(num) 条，共 \(totalSteps) 条")
-                panel.cardView.setAccessibilityValue("\(s.title)：\(s.detail)")
-
+            }, completionHandler: {
+                apply()
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.22
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -1087,6 +1181,18 @@ final class BreakOverlay {
                 }
             })
         }
+    }
+
+    /// 手动切换（← / →）：从新指令起重排剩余时间，仍然走完所有指令
+    private func advanceStep(by delta: Int) {
+        let n = max(1, StepsStore.shared.steps.count)
+        guard n > 1 else { return }
+        let from = ((currentSlot?.index ?? 0) + delta % n + n) % n
+        slots = StepsStore.shared.scheduleFrom(index: from, totalSeconds: max(n * 6, Int(remaining)))
+        stepElapsed = 0
+        currentSlot = slots.isEmpty ? nil : slots.removeFirst()
+        stepIndex = currentSlot?.index ?? from
+        applyCurrentStep(animated: true)
     }
 
     private func tick() {
@@ -1097,10 +1203,15 @@ final class BreakOverlay {
             for ring in rings { ring.update(remaining: remaining, total: total, animated: true) }
         }
 
-        if kind == .rest {
+        if kind == .rest, let slot = currentSlot {
             stepElapsed += 1
-            if stepElapsed >= StepsStore.shared.duration(stepIndex) {
-                advanceStep(by: 1)
+            if stepElapsed >= slot.seconds {
+                stepElapsed = 0
+                if !slots.isEmpty {
+                    currentSlot = slots.removeFirst()
+                    stepIndex = currentSlot?.index ?? stepIndex
+                    applyCurrentStep(animated: true)
+                }
             }
         }
 
@@ -1117,6 +1228,8 @@ final class BreakOverlay {
         windows.removeAll()
         rings.removeAll()
         stepPanels.removeAll()
+        slots.removeAll()
+        currentSlot = nil
 
         let cb = onFinish
         onFinish = nil
@@ -2026,6 +2139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        migrateDefaults()
         resetRound()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -2048,6 +2162,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) { stats.save() }
+
+    /// 一次性迁移：短休 20 秒 → 50 秒（20 秒太短，眼睛还没放松就结束了）
+    private func migrateDefaults() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "migratedMicroBreak50") else { return }
+        d.set(true, forKey: "migratedMicroBreak50")
+        if (d.object(forKey: "microBreakSec") as? Int) == 20 {
+            Settings.microBreakSec = 50
+        }
+    }
 
     // MARK: 计时
 
@@ -2262,7 +2386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         advancedRoots["microInt"] = s1
 
         let s2 = NSMenuItem(title: "短休时长", action: nil, keyEquivalent: "")
-        s2.submenu = presetMenu([20, 30, 40, 60], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
+        s2.submenu = presetMenu([30, 45, 50, 60, 90], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
         advMenu.addItem(s2)
         advancedRoots["microSec"] = s2
 
@@ -2713,6 +2837,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupDemoHooks() {
         let env = ProcessInfo.processInfo.environment
+        if let raw = env["EYEGUARD_DUMP_SCHEDULE"], let secs = Int(raw) {
+            let slots = StepsStore.shared.schedule(totalSeconds: secs)
+            print("长休 \(secs) 秒的分配（共 \(slots.count) 条）：")
+            for slot in slots {
+                print(String(format: "  %2d. %-14@ %3d 秒", slot.index + 1,
+                             StepsStore.shared.step(slot.index).title as NSString, slot.seconds))
+            }
+            print("合计 \(slots.reduce(0) { $0 + $1.seconds }) 秒")
+            exit(0)
+        }
         if let demo = env["EYEGUARD_DEMO"] {
             let secs = Int(env["EYEGUARD_DEMO_SEC"] ?? "") ?? 6
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
