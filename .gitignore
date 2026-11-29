@@ -1,0 +1,6 @@
+dist/
+build/
+*.dmg
+*.app/
+EyeGuard
+.DS_Store
