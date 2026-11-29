@@ -53,6 +53,39 @@
 时长换算（默认长休 5 分钟）：31 / 31 / 31 / 44 / 44 / 38 / 44 / 37 秒；改成 10 分钟则每条约 60–90 秒。
 `←` `→` 可手动前后跳，跳过的部分会把剩余时间重新均分给后面几条，仍然走完全部。
 
+## 人性化节奏：预告 → 准备 → 执行
+
+不会在你还盯着代码的时候突然糊一屏。
+
+| 阶段 | 默认 | 表现 |
+|---|---|---|
+| **预告** | 5 秒 | 右上角磨砂横幅「5 秒后起身拉伸」逐秒倒数，屏幕照常用；点「忽略」就跳过，点「现在休息」立刻开始 |
+| **准备** | 7 秒 | 全屏遮罩已经出来，但**还没开始扣时长**：环形进度走的是准备倒计时，说明文字和拉伸示意图已经摆好，给你六七秒把字看完 |
+| **执行** | 短休 50 秒 / 长休 5 分钟 | 准备结束（或按空格提前开始）才进入正式计时，环变「剩余时间」，开始按计划走拉伸 |
+
+- 预告可设 0 / 3 / 5 / 10 秒，准备可设 0 / 3 / 5 / 7 / 10 秒（高级设置里改）。
+- 都设为 0 就退回「直接弹遮罩」的老行为。
+
+## 拉伸示意图（自绘矢量小人）
+
+每条动作都配一张 `NSBezierPath` 现画的小人图（无外部素材、无位图）：头、躯干、四肢按姿势摆好，
+被拉伸的部位用强调色高亮，并在遮罩存活期间以 1 Hz 做明暗呼吸 —— 一眼看出该拉哪儿、拉到什么幅度。
+
+对应关系写在 `steps.json` 的 `figure` 字段：`neck` / `sideBend` / `chest` / `hipFlexor` / `hamstring` / `quadCalf` / `figureFour` / `squat`。
+
+## 按部位轮换重点
+
+每条动作带 `part` 字段（`上肢` / `核心` / `下肢`）。每天按日期轮换重点部位，**当天重点的动作排在最前面**，
+其余动作照样全部走一遍：
+
+```
+今天（第 333 天）重点：核心
+  1. 站姿体侧伸展   2. 深蹲 + 远眺收尾   3. 颈部 + 肩绕环  …
+明天重点：下肢（髋屈肌弓步 / 站姿腿后侧 / 大腿前侧 / 臀肌 4 字 排前面）
+```
+
+菜单「拉伸指令」里能看到今日重点；`EYEGUARD_DUMP_SCHEDULE` 也会打印。
+
 ## 界面与交互
 
 - **菜单栏**：7.5pt 矢量状态点 + 等宽数字 + 弱化 `%` 建立层级；暂停 / 休息态用 SF Symbols 图标切换语义，无 emoji 噪音。悬停提示只显示已启用的提醒项。
@@ -185,7 +218,7 @@ swiftc -O -o EyeGuard EyeGuard.swift -framework AppKit && ./EyeGuard
 | `⌘R` | 重置本轮计时 |
 | `⌘S` | 统计面板 |
 | `⌘E` | 导出 CSV |
-| `空格` | 遮罩内：长休「5 分钟后再提醒」/ 短休跳过 |
+| `空格` | 准备阶段：立刻开始；正式阶段：长休「5 分钟后再提醒」/ 短休跳过 |
 | `←` `→` | 遮罩内手动切换上一条 / 下一条拉伸指令 |
 | `Esc` | 跳过当前遮罩 |
 
@@ -197,7 +230,8 @@ EYEGUARD_DEMO=micro ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                 
 EYEGUARD_DEMO_STATS=1 ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                    # 直接开统计面板
 EYEGUARD_DEMO=gentle ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                     # 温和模式（通知 / HUD）
 EYEGUARD_DEMO_CSV=/tmp/eg.csv ./dist/EyeGuard.app/Contents/MacOS/EyeGuard            # 直接导出 CSV
-EYEGUARD_DUMP_SCHEDULE=300 ./dist/EyeGuard.app/Contents/MacOS/EyeGuard               # 打印 300 秒长休的指令分配表
+EYEGUARD_DUMP_SCHEDULE=300 ./dist/EyeGuard.app/Contents/MacOS/EyeGuard               # 打印今日重点 + 300 秒长休分配表
+EYEGUARD_DEMO_FLOW=rest ./dist/EyeGuard.app/Contents/MacOS/EyeGuard                   # 走完整流程：预告 5 秒 → 准备 7 秒 → 长休
 ```
 
 ## 实现要点

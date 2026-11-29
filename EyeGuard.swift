@@ -75,6 +75,16 @@ enum Settings {
         get { d.object(forKey: "idleResetSec") as? Int ?? 180 }
         set { d.set(newValue, forKey: "idleResetSec") }
     }
+    /// 休息前预告秒数（0 = 直接弹遮罩）
+    static var warnSeconds: Int {
+        get { d.object(forKey: "warnSeconds") as? Int ?? 5 }
+        set { d.set(newValue, forKey: "warnSeconds") }
+    }
+    /// 遮罩弹出后的准备/阅读秒数，之后才开始正式计时
+    static var prepSeconds: Int {
+        get { d.object(forKey: "prepSeconds") as? Int ?? 7 }
+        set { d.set(newValue, forKey: "prepSeconds") }
+    }
     static var breakStyle: BreakStyle {
         get { BreakStyle(rawValue: d.string(forKey: "breakStyle") ?? "") ?? .overlay }
         set { d.set(newValue.rawValue, forKey: "breakStyle") }
@@ -376,7 +386,9 @@ enum SystemState {
 struct StretchStep: Codable {
     var title: String
     var detail: String
-    var seconds: Int?      // 该条指令展示多久，默认 25 秒
+    var seconds: Int?      // 权重：按比例瓜分整段长休时长，默认 25
+    var figure: String?    // 示意图姿势 id（neck/sideBend/chest/hipFlexor/hamstring/quadCalf/figureFour/squat）
+    var part: String?      // 身体部位（上肢 / 核心 / 下肢），用于每日轮换重点
 }
 
 struct StepsFile: Codable {
@@ -392,39 +404,43 @@ final class StepsStore {
     private(set) var loadedMtime: Date?
     let file: URL
 
-    static let defaultsVersion = 2
+    static let defaultsVersion = 3
 
     static let fallback: [StretchStep] = [
         StretchStep(title: "颈部 + 肩绕环",
                     detail: "站起来，肩膀向后绕 10 圈、再向前绕 10 圈；然后把头慢慢倒向一侧肩膀，另一侧肩膀往下沉，保持 15 秒换边。",
-                    seconds: 25),
+                    seconds: 25, figure: "neck", part: "上肢"),
         StretchStep(title: "站姿体侧伸展",
                     detail: "双脚与肩同宽，右手举过头顶向左侧弯，感受右侧腰和肋骨被拉开，保持 20 秒换边。",
-                    seconds: 25),
+                    seconds: 25, figure: "sideBend", part: "核心"),
         StretchStep(title: "开胸扩肩",
                     detail: "双手在身后交握、手臂伸直向后下方拉，挺胸、下巴微收、肩胛骨往中间收，保持 25 秒。",
-                    seconds: 25),
+                    seconds: 25, figure: "chest", part: "上肢"),
         StretchStep(title: "髋屈肌弓步",
                     detail: "单膝跪地成弓步（膝下可垫个靠垫），收紧臀部、重心前移，感受后腿髋部前侧被拉开，保持 35 秒换腿。",
-                    seconds: 35),
+                    seconds: 35, figure: "hipFlexor", part: "下肢"),
         StretchStep(title: "站姿腿后侧",
                     detail: "一条腿向前伸直、脚跟着地，背挺直向前折髋（不是弯腰），感受大腿后侧被拉开，保持 35 秒换腿。",
-                    seconds: 35),
+                    seconds: 35, figure: "hamstring", part: "下肢"),
         StretchStep(title: "大腿前侧 + 小腿",
                     detail: "单手扶墙，另一只手抓同侧脚踝往臀部贴、膝盖朝下，保持 25 秒换腿；再靠墙做 15 次提踵。",
-                    seconds: 30),
+                    seconds: 30, figure: "quadCalf", part: "下肢"),
         StretchStep(title: "臀肌 4 字拉伸",
                     detail: "坐下或仰卧，一条腿脚踝架在对侧膝盖上，背挺直向前倾到有拉伸感，保持 35 秒换边。",
-                    seconds: 35),
+                    seconds: 35, figure: "figureFour", part: "下肢"),
         StretchStep(title: "深蹲 + 远眺收尾",
                     detail: "做 10 次慢速深蹲（膝盖不内扣、脚掌踩稳），然后走到窗边找 6 米以外的点盯住 20 秒。",
-                    seconds: 30),
+                    seconds: 30, figure: "squat", part: "核心"),
     ]
 
-    /// v1 内置默认的标题（用于判断用户是否从未改过，从而安全升级）
+    /// 历史内置默认的标题（用于判断用户是否从未改过，从而安全升级）
     private static let legacyV1Titles = [
         "颈部侧拉", "肩胛骨后收", "站起转身", "手腕伸展",
         "远眺 20 英尺", "髋屈肌拉伸", "深呼吸 4-7-8", "眼球转动",
+    ]
+    private static let legacyV2Titles = [
+        "颈部 + 肩绕环", "站姿体侧伸展", "开胸扩肩", "髋屈肌弓步",
+        "站姿腿后侧", "大腿前侧 + 小腿", "臀肌 4 字拉伸", "深蹲 + 远眺收尾",
     ]
 
     struct StepSlot {
@@ -447,7 +463,8 @@ final class StepsStore {
         guard let data = try? Data(contentsOf: file),
               let decoded = try? JSONDecoder().decode(StepsFile.self, from: data) else { return }
         guard (decoded.version ?? 1) < Self.defaultsVersion else { return }
-        guard decoded.steps.map({ $0.title }) == Self.legacyV1Titles else { return }
+        let titles = decoded.steps.map { $0.title }
+        guard titles == Self.legacyV1Titles || titles == Self.legacyV2Titles else { return }
         writeDefaults()
     }
 
@@ -508,9 +525,38 @@ final class StepsStore {
         }
     }
 
+    static let partRotation = ["下肢", "上肢", "核心"]
+
+    /// 今日重点部位（按日期轮换：今天练腿，明天练上肢，后天核心）
+    static var focusPart: String {
+        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
+        return partRotation[max(0, (day - 1) % partRotation.count)]
+    }
+
+    private(set) var orderedSteps: [StretchStep] = []
+    private var orderedDay = ""
+
+    /// 当天重点部位的动作排到前面，但所有指令仍然全部走一遍
+    func ensureDailyOrder() {
+        let today = StatsStore.key()
+        guard orderedDay != today || orderedSteps.count != steps.count else { return }
+        let focus = Self.focusPart
+        orderedSteps = steps.filter { ($0.part ?? "") == focus }
+            + steps.filter { ($0.part ?? "") != focus }
+        if orderedSteps.isEmpty { orderedSteps = steps }
+        orderedDay = today
+    }
+
+    /// 供 UI 使用的有序列表
+    var list: [StretchStep] {
+        ensureDailyOrder()
+        return orderedSteps.isEmpty ? steps : orderedSteps
+    }
+
     func step(_ i: Int) -> StretchStep {
-        guard !steps.isEmpty else { return Self.fallback[0] }
-        return steps[i % steps.count]
+        let items = list
+        guard !items.isEmpty else { return Self.fallback[0] }
+        return items[i % items.count]
     }
 
     func duration(_ i: Int) -> Int {
@@ -519,12 +565,13 @@ final class StepsStore {
 
     /// 把整段长休时间按权重分给每一条指令 —— 保证「所有指令都过一遍」
     func schedule(totalSeconds: Int) -> [StepSlot] {
-        schedule(order: (0..<steps.count).map { $0 }, totalSeconds: totalSeconds, minEach: 8)
+        let n = list.count
+        return schedule(order: (0..<n).map { $0 }, totalSeconds: totalSeconds, minEach: 8)
     }
 
     /// 手动切换后从指定指令起重排（仍覆盖所有指令）
     func scheduleFrom(index: Int, totalSeconds: Int) -> [StepSlot] {
-        let n = steps.count
+        let n = list.count
         guard n > 0 else { return [] }
         return schedule(order: (0..<n).map { (index + $0) % n }, totalSeconds: totalSeconds, minEach: 6)
     }
@@ -533,14 +580,15 @@ final class StepsStore {
         let n = order.count
         guard n > 0 else { return [] }
         let total = max(n * minEach, totalSeconds)
-        let sum = max(1.0, order.reduce(0.0) { $0 + Double(max(1, steps[$1].seconds ?? 25)) })
+        let items = list
+        let sum = max(1.0, order.reduce(0.0) { $0 + Double(max(1, items[$1].seconds ?? 25)) })
         var slots: [StepSlot] = []
         var left = total
         for (k, idx) in order.enumerated() {
             let restSteps = n - k - 1
             var sec = (k == n - 1)
                 ? left
-                : Int((Double(total) * Double(max(1, steps[idx].seconds ?? 25)) / sum).rounded())
+                : Int((Double(total) * Double(max(1, items[idx].seconds ?? 25)) / sum).rounded())
             sec = min(sec, left - restSteps * minEach)
             sec = max(minEach, sec)
             left -= sec
@@ -659,6 +707,10 @@ final class RingProgressView: NSView {
             trackLayer.strokeColor = Palette.overlayRingTrack.cgColor
             progressLayer.strokeColor = accentColor.cgColor
         }
+    }
+
+    func setCaption(_ text: String) {
+        captionLabel.stringValue = text
     }
 
     func update(remaining: Double, total: Double, animated: Bool) {
@@ -813,6 +865,157 @@ final class OverlayCanvasView: NSView {
     }
 }
 
+// MARK: - 自绘矢量小人（每条拉伸一张示意图，无外部素材）
+
+final class PoseArtView: NSView {
+    private typealias Seg = ((Double, Double), (Double, Double))
+
+    private struct Figure {
+        let segments: [Seg]
+        let highlight: [Seg]
+        let head: (Double, Double)
+        let headRadius: Double
+    }
+
+    private var figureName: String = "neck"
+    private var accent: NSColor = .systemTeal
+    private var pulse = false
+
+    init(accent: NSColor) {
+        self.accent = accent
+        super.init(frame: NSRect(x: 0, y: 0, width: 104, height: 104))
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(figure name: String?) {
+        let next = name ?? "neck"
+        guard next != figureName else { return }
+        figureName = next
+        needsDisplay = true
+    }
+
+    /// 1 Hz 呼吸感高亮：只在遮罩存活期间调用
+    func pulseOnce() {
+        pulse.toggle()
+        needsDisplay = true
+    }
+
+    private static func fig(_ name: String) -> Figure {
+        switch name {
+        case "sideBend":
+            return Figure(segments: [((0.46, 0.72), (0.54, 0.40)),
+                                     ((0.46, 0.68), (0.24, 0.82)),
+                                     ((0.46, 0.66), (0.60, 0.48)),
+                                     ((0.54, 0.40), (0.48, 0.12)),
+                                     ((0.54, 0.40), (0.62, 0.12))],
+                          highlight: [((0.54, 0.66), (0.51, 0.46))],
+                          head: (0.44, 0.80), headRadius: 0.052)
+        case "chest":
+            return Figure(segments: [((0.50, 0.72), (0.52, 0.40)),
+                                     ((0.50, 0.66), (0.38, 0.50)),
+                                     ((0.50, 0.66), (0.64, 0.50)),
+                                     ((0.52, 0.40), (0.46, 0.12)),
+                                     ((0.52, 0.40), (0.60, 0.12))],
+                          highlight: [((0.44, 0.63), (0.58, 0.65))],
+                          head: (0.50, 0.80), headRadius: 0.052)
+        case "hipFlexor":
+            return Figure(segments: [((0.42, 0.72), (0.50, 0.46)),
+                                     ((0.50, 0.46), (0.68, 0.30)),
+                                     ((0.68, 0.30), (0.68, 0.12)),
+                                     ((0.50, 0.46), (0.30, 0.24)),
+                                     ((0.30, 0.24), (0.16, 0.12)),
+                                     ((0.42, 0.64), (0.56, 0.52))],
+                          highlight: [((0.48, 0.44), (0.36, 0.30))],
+                          head: (0.40, 0.80), headRadius: 0.052)
+        case "hamstring":
+            return Figure(segments: [((0.40, 0.58), (0.58, 0.44)),
+                                     ((0.58, 0.44), (0.80, 0.26)),
+                                     ((0.80, 0.26), (0.90, 0.12)),
+                                     ((0.58, 0.44), (0.52, 0.26)),
+                                     ((0.52, 0.26), (0.50, 0.12)),
+                                     ((0.44, 0.56), (0.58, 0.34))],
+                          highlight: [((0.60, 0.42), (0.78, 0.27))],
+                          head: (0.34, 0.64), headRadius: 0.052)
+        case "quadCalf":
+            return Figure(segments: [((0.46, 0.72), (0.46, 0.44)),
+                                     ((0.46, 0.44), (0.46, 0.12)),
+                                     ((0.46, 0.44), (0.62, 0.34)),
+                                     ((0.62, 0.34), (0.56, 0.50)),
+                                     ((0.46, 0.64), (0.58, 0.50))],
+                          highlight: [((0.52, 0.42), (0.60, 0.36))],
+                          head: (0.46, 0.80), headRadius: 0.052)
+        case "figureFour":
+            return Figure(segments: [((0.40, 0.70), (0.40, 0.44)),
+                                     ((0.40, 0.44), (0.70, 0.44)),
+                                     ((0.70, 0.44), (0.70, 0.18)),
+                                     ((0.58, 0.44), (0.64, 0.28)),
+                                     ((0.40, 0.62), (0.54, 0.48))],
+                          highlight: [((0.42, 0.42), (0.56, 0.44))],
+                          head: (0.40, 0.78), headRadius: 0.052)
+        case "squat":
+            return Figure(segments: [((0.50, 0.70), (0.52, 0.46)),
+                                     ((0.50, 0.64), (0.72, 0.58)),
+                                     ((0.52, 0.46), (0.66, 0.30)),
+                                     ((0.66, 0.30), (0.62, 0.12)),
+                                     ((0.52, 0.46), (0.40, 0.30)),
+                                     ((0.40, 0.30), (0.44, 0.12))],
+                          highlight: [((0.54, 0.44), (0.64, 0.32))],
+                          head: (0.50, 0.78), headRadius: 0.052)
+        default: // neck
+            return Figure(segments: [((0.50, 0.72), (0.50, 0.40)),
+                                     ((0.50, 0.64), (0.34, 0.52)),
+                                     ((0.50, 0.64), (0.66, 0.52)),
+                                     ((0.50, 0.40), (0.42, 0.12)),
+                                     ((0.50, 0.40), (0.58, 0.12))],
+                          highlight: [((0.50, 0.72), (0.545, 0.755))],
+                          head: (0.54, 0.80), headRadius: 0.052)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w = bounds.width, h = bounds.height
+        guard w > 1, h > 1 else { return }
+        func pt(_ p: (Double, Double)) -> CGPoint { CGPoint(x: p.0 * Double(w), y: p.1 * Double(h)) }
+
+        let fig = Self.fig(figureName)
+        let lineWidth = max(2.2, Double(w) * 0.026)
+        let bodyColor = Palette.overlayPrimaryText.withAlphaComponent(0.82)
+
+        let body = NSBezierPath()
+        body.lineWidth = lineWidth
+        body.lineCapStyle = .round
+        body.lineJoinStyle = .round
+        for (a, b) in fig.segments {
+            body.move(to: pt(a))
+            body.line(to: pt(b))
+        }
+        bodyColor.setStroke()
+        body.stroke()
+
+        let r = fig.headRadius * Double(w)
+        let c = pt(fig.head)
+        let head = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+        head.lineWidth = lineWidth
+        bodyColor.setStroke()
+        head.stroke()
+
+        let hl = NSBezierPath()
+        hl.lineWidth = lineWidth * 2.0
+        hl.lineCapStyle = .round
+        for (a, b) in fig.highlight {
+            hl.move(to: pt(a))
+            hl.line(to: pt(b))
+        }
+        accent.withAlphaComponent(pulse ? 0.95 : 0.5).setStroke()
+        hl.stroke()
+    }
+}
+
 final class BreakOverlay {
     private struct StepPanelRefs {
         let contentContainer: NSView
@@ -820,6 +1023,7 @@ final class BreakOverlay {
         let badgeLabel: NSTextField
         let detailLabel: NSTextField
         let cardView: NSView
+        let artView: PoseArtView
     }
 
     private var windows: [OverlayWindow] = []
@@ -833,18 +1037,27 @@ final class BreakOverlay {
     private var stepElapsed = 0
     private var slots: [StepsStore.StepSlot] = []
     private var currentSlot: StepsStore.StepSlot?
+    private var prepLeft: Double = 0
+    private var prepTotal: Double = 0
+    private var activeSubtitle = ""
+    private var subtitleLabels: [NSTextField] = []
     private var onFinish: ((BreakResult) -> Void)?
     private var kind: BreakKind = .micro
 
     var isShowing: Bool { !windows.isEmpty }
 
-    func show(kind: BreakKind, seconds: Int, subtitle: String, onFinish: @escaping (BreakResult) -> Void) {
+    func show(kind: BreakKind, seconds: Int, prep: Int, subtitle: String,
+              onFinish: @escaping (BreakResult) -> Void) {
         guard windows.isEmpty else { return }
         self.kind = kind
         self.onFinish = onFinish
         total = Double(max(1, seconds))
         remaining = total
-        lastShownSecond = Int(remaining)
+        activeSubtitle = subtitle
+        prepTotal = Double(max(0, prep))
+        prepLeft = prepTotal
+        subtitleLabels.removeAll()
+        lastShownSecond = Int(prepLeft > 0 ? prepLeft : remaining)
         stepIndex = 0
         stepElapsed = 0
         slots = []
@@ -889,6 +1102,7 @@ final class BreakOverlay {
         w.onEscape = { [weak self] in self?.finish(.skipped) }
         w.onSpace = { [weak self] in
             guard let self else { return }
+            if self.prepLeft > 0 { self.startActive(); return }
             self.finish(self.kind == .rest ? .postponed : .skipped)
         }
         if kind == .rest {
@@ -969,11 +1183,17 @@ final class BreakOverlay {
         sub.lineBreakMode = .byWordWrapping
         sub.maximumNumberOfLines = 2
         stack.addArrangedSubview(sub)
+        subtitleLabels.append(sub)
         stack.setCustomSpacing(34, after: sub)
 
-        // 环形倒计时进度
+        // 环形倒计时进度（准备阶段先走一遍准备时间）
         let ring = RingProgressView(accentColor: accent)
-        ring.update(remaining: remaining, total: total, animated: false)
+        if prepLeft > 0 {
+            ring.setCaption("准备 · 看清再开始")
+            ring.update(remaining: prepLeft, total: max(1, prepTotal), animated: false)
+        } else {
+            ring.update(remaining: remaining, total: total, animated: false)
+        }
         rings.append(ring)
         stack.addArrangedSubview(ring)
 
@@ -1053,7 +1273,7 @@ final class BreakOverlay {
 
     private func buildStretchCard(canvas: OverlayCanvasView) -> NSView {
         let store = StepsStore.shared
-        let totalSteps = max(1, store.steps.count)
+        let totalSteps = max(1, store.list.count)
         let current = store.step(0)
 
         let card = NSView()
@@ -1093,12 +1313,17 @@ final class BreakOverlay {
         detailLabel.lineBreakMode = .byWordWrapping
         detailLabel.attributedStringValue = formattedStepDetail(current.detail)
 
+        let artView = PoseArtView(accent: Palette.restAccent)
+        artView.update(figure: current.figure)
+        artView.setAccessibilityLabel("拉伸示意图：\(current.title)")
+        content.addSubview(artView)
+
         content.addSubview(titleLabel)
         content.addSubview(badgePill)
         content.addSubview(detailLabel)
 
         NSLayoutConstraint.activate([
-            card.widthAnchor.constraint(equalToConstant: 520),
+            card.widthAnchor.constraint(equalToConstant: 600),
             content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
             content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
             content.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
@@ -1116,9 +1341,15 @@ final class BreakOverlay {
             badgeLabel.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
 
             detailLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: artView.leadingAnchor, constant: -18),
             detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
             detailLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+
+            artView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            artView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+            artView.widthAnchor.constraint(equalToConstant: 104),
+            artView.heightAnchor.constraint(equalToConstant: 104),
+            artView.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
         ])
 
         card.setAccessibilityElement(true)
@@ -1131,7 +1362,8 @@ final class BreakOverlay {
             titleLabel: titleLabel,
             badgeLabel: badgeLabel,
             detailLabel: detailLabel,
-            cardView: card
+            cardView: card,
+            artView: artView
         ))
         return card
     }
@@ -1149,7 +1381,7 @@ final class BreakOverlay {
 
     private func applyCurrentStep(animated: Bool) {
         guard let slot = currentSlot else { return }
-        let n = max(1, StepsStore.shared.steps.count)
+        let n = max(1, StepsStore.shared.list.count)
         let s = StepsStore.shared.step(slot.index)
         let num = slot.index + 1
         let badge = "第 \(num) / 共 \(n) 条 · 本条约 \(slot.seconds) 秒"
@@ -1160,6 +1392,7 @@ final class BreakOverlay {
                 panel.titleLabel.stringValue = s.title
                 panel.badgeLabel.stringValue = badge
                 panel.detailLabel.attributedStringValue = self.formattedStepDetail(s.detail)
+                panel.artView.update(figure: s.figure)
                 panel.cardView.setAccessibilityLabel("拉伸指令，第 \(num) 条，共 \(n) 条，约 \(slot.seconds) 秒")
                 panel.cardView.setAccessibilityValue("\(s.title)：\(s.detail)")
             }
@@ -1185,7 +1418,7 @@ final class BreakOverlay {
 
     /// 手动切换（← / →）：从新指令起重排剩余时间，仍然走完所有指令
     private func advanceStep(by delta: Int) {
-        let n = max(1, StepsStore.shared.steps.count)
+        let n = max(1, StepsStore.shared.list.count)
         guard n > 1 else { return }
         let from = ((currentSlot?.index ?? 0) + delta % n + n) % n
         slots = StepsStore.shared.scheduleFrom(index: from, totalSeconds: max(n * 6, Int(remaining)))
@@ -1195,7 +1428,35 @@ final class BreakOverlay {
         applyCurrentStep(animated: true)
     }
 
+    /// 准备结束 → 正式开始计时（也可以按空格提前开始）
+    private func startActive() {
+        guard prepLeft > 0 else { return }
+        prepLeft = 0
+        remaining = total
+        lastShownSecond = Int(remaining)
+        for ring in rings {
+            ring.setCaption("剩余时间")
+            ring.update(remaining: remaining, total: total, animated: true)
+        }
+        for label in subtitleLabels { label.stringValue = activeSubtitle }
+        NSSound(named: "Glass")?.play()
+    }
+
     private func tick() {
+        // 准备阶段：只走准备倒计时，让用户先把文字看完
+        if prepLeft > 0 {
+            prepLeft -= 1
+            let psec = Int(max(0, prepLeft))
+            if psec != lastShownSecond {
+                lastShownSecond = psec
+                for ring in rings {
+                    ring.update(remaining: prepLeft, total: max(1, prepTotal), animated: true)
+                }
+            }
+            if prepLeft <= 0 { startActive() }
+            return
+        }
+
         remaining -= 1
         let sec = Int(max(0, remaining))
         if sec != lastShownSecond {
@@ -1203,6 +1464,9 @@ final class BreakOverlay {
             for ring in rings { ring.update(remaining: remaining, total: total, animated: true) }
         }
 
+        if kind == .rest {
+            for panel in stepPanels { panel.artView.pulseOnce() }
+        }
         if kind == .rest, let slot = currentSlot {
             stepElapsed += 1
             if stepElapsed >= slot.seconds {
@@ -1281,14 +1545,52 @@ final class HUDContainerView: NSVisualEffectView {
 final class HUDBanner: NSObject {
     private var panel: NSPanel?
     private var closeTimer: Timer?
+    private var countdownTimer: Timer?
     private var onOpen: (() -> Void)?
+    private var onCancel: (() -> Void)?
 
     var isVisible: Bool { panel != nil }
 
-    func show(kind: BreakKind = .micro, title: String, body: String, onOpen: @escaping () -> Void) {
+    /// 预告倒计时：横幅里每秒递减，到点自动开始
+    func countdown(kind: BreakKind, seconds: Int, title: String, body: String,
+                   onStart: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        let deadline = Date().addingTimeInterval(Double(seconds))
+        let field = show(kind: kind, title: title, body: "\(body) · \(seconds) 秒后开始", onOpen: onStart)
+        closeTimer?.invalidate()
+        closeTimer = nil
+
+        var fired = false
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let left = Int(ceil(deadline.timeIntervalSinceNow))
+            if left <= 0 {
+                timer.invalidate()
+                guard !fired else { return }
+                fired = true
+                self.openNow()
+            } else {
+                field?.stringValue = "\(body) · \(left) 秒后开始"
+            }
+        }
+        t.tolerance = 0.2
+        RunLoop.main.add(t, forMode: .common)
+        countdownTimer = t
+    }
+
+    func openNow() {
+        let cb = onOpen
+        countdownTimer?.invalidate(); countdownTimer = nil
+        close(animated: true)
+        cb?()
+    }
+
+    @discardableResult
+    func show(kind: BreakKind = .micro, title: String, body: String,
+              onOpen: @escaping () -> Void) -> NSTextField? {
         close(animated: false)
         self.onOpen = onOpen
-        guard let screen = NSScreen.main else { return }
+        guard let screen = NSScreen.main else { return nil }
         let size = NSSize(width: 368, height: 112)
         let vf = screen.visibleFrame
         let targetFrame = NSRect(
@@ -1378,6 +1680,7 @@ final class HUDBanner: NSObject {
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         closeTimer = timer
+        return b
     }
 
     @objc private func openTapped() {
@@ -1386,7 +1689,12 @@ final class HUDBanner: NSObject {
         cb?()
     }
 
-    @objc private func closeTapped() { close(animated: true) }
+    @objc private func closeTapped() {
+        let cancel = onCancel
+        onCancel = nil
+        close(animated: true)
+        cancel?()
+    }
 
     func close(animated: Bool = true) {
         closeTimer?.invalidate(); closeTimer = nil
@@ -1478,6 +1786,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             self.pendingOpen[key] = nil
         }
         completionHandler()
+    }
+
+    /// 休息前预告：横幅倒计时（通知中心没法倒计时，所以预告统一走 HUD）
+    func warn(kind: BreakKind, seconds: Int, title: String, body: String,
+              onStart: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        hud.countdown(kind: kind, seconds: seconds, title: title, body: body,
+                      onStart: onStart, onCancel: onCancel)
     }
 
     func dismissHUD() { hud.close(animated: true) }
@@ -2112,6 +2427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var sampleTimer: Timer?
     private var asleep = false
+    private var breakPending = false
 
     private let overlay = BreakOverlay()
     private let statsWindow = StatsWindowController()
@@ -2205,7 +2521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dt = min(max(now.timeIntervalSince(lastSample), 0), 30)
         lastSample = now
 
-        if overlay.isShowing { return }
+        if overlay.isShowing || breakPending { return }
 
         let idle = SystemState.idleSeconds()
         if idle > Double(Settings.idleResetSec) {
@@ -2400,6 +2716,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         advMenu.addItem(s4)
         advancedRoots["restSec"] = s4
 
+        let w1 = NSMenuItem(title: "预告（弹出前）", action: nil, keyEquivalent: "")
+        w1.submenu = presetMenu([0, 3, 5, 10], unit: "秒", action: #selector(setWarn(_:)), group: "warn")
+        advMenu.addItem(w1)
+        advancedRoots["warn"] = w1
+
+        let w2 = NSMenuItem(title: "准备阅读时间", action: nil, keyEquivalent: "")
+        w2.submenu = presetMenu([0, 3, 5, 7, 10], unit: "秒", action: #selector(setPrep(_:)), group: "prep")
+        advMenu.addItem(w2)
+        advancedRoots["prep"] = w2
+
         let s5 = NSMenuItem(title: "每日屏幕额度", action: nil, keyEquivalent: "")
         s5.submenu = presetMenu([6, 8, 10, 12], unit: "小时", action: #selector(setBudget(_:)), group: "budget")
         advMenu.addItem(s5)
@@ -2461,6 +2787,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "restInt": Settings.restIntervalMin,
             "restSec": Settings.restBreakSec,
             "budget": Settings.dailyBudgetHours,
+            "warn": Settings.warnSeconds,
+            "prep": Settings.prepSeconds,
         ]
         for it in presetItems {
             guard let g = it.representedObject as? String else { continue }
@@ -2471,6 +2799,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         advancedRoots["restInt"]?.attributedTitle = tabbedTitle(left: "长休间隔", right: "\(Settings.restIntervalMin) 分钟", tabLocation: 176)
         advancedRoots["restSec"]?.attributedTitle = tabbedTitle(left: "长休时长", right: fmtDuration(Settings.restBreakSec), tabLocation: 176)
         advancedRoots["budget"]?.attributedTitle = tabbedTitle(left: "每日屏幕额度", right: "\(Settings.dailyBudgetHours) 小时", tabLocation: 176)
+        advancedRoots["warn"]?.attributedTitle = tabbedTitle(left: "预告（弹出前）", right: Settings.warnSeconds == 0 ? "关闭" : "\(Settings.warnSeconds) 秒", tabLocation: 176)
+        advancedRoots["prep"]?.attributedTitle = tabbedTitle(left: "准备阅读时间", right: "\(Settings.prepSeconds) 秒", tabLocation: 176)
 
         for (i, it) in schemeItems.enumerated() {
             it.state = Settings.matches(schemes[i]) ? .on : .off
@@ -2541,7 +2871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tabLocation: 214
         )
 
-        let n = steps.steps.count
+        let n = steps.list.count
         if let err = steps.lastError {
             stepsInfoItem.title = "配置异常：\(err)"
             stepsInfoItem.image = Palette.sfSymbol("exclamationmark.triangle", size: 12, color: Palette.loadOrange)
@@ -2631,10 +2961,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .mixed: useOverlay = (kind == .rest)
         }
         if useOverlay {
-            presentOverlay(kind)
+            beginWarning(kind)
         } else {
             presentGentle(kind)
         }
+    }
+
+    /// 弹出前的预告：右上角横幅倒计时，不抢屏幕
+    private func beginWarning(_ kind: BreakKind) {
+        let warn = max(0, Settings.warnSeconds)
+        guard warn > 0 else { presentOverlay(kind); return }
+
+        breakPending = true
+        sampleTimer?.invalidate()
+        sampleTimer = nil
+
+        let title = kind == .micro ? "\(warn) 秒后远眺" : "\(warn) 秒后起身拉伸"
+        let body = kind == .micro
+            ? "看向 6 米以外 \(Settings.microBreakSec) 秒"
+            : "已连续用眼 \(Settings.restIntervalMin) 分钟 · 建议 \(fmtDuration(Settings.restBreakSec))"
+
+        Notifier.shared.warn(kind: kind, seconds: warn, title: title, body: body) { [weak self] in
+            guard let self else { return }
+            self.breakPending = false
+            self.presentOverlay(kind)
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            self.breakPending = false
+            self.deferBreak(kind)
+        }
+    }
+
+    private func deferBreak(_ kind: BreakKind) {
+        if kind == .micro {
+            microLeft = Double(Settings.microIntervalMin * 60)
+        } else {
+            restLeft = Double(Settings.restIntervalMin * 60)
+        }
+        lastSample = Date()
+        renderStatusBar(force: true)
+        scheduleSample()
     }
 
     private func presentOverlay(_ kind: BreakKind) {
@@ -2646,7 +3012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampleTimer?.invalidate()
         sampleTimer = nil
 
-        overlay.show(kind: kind, seconds: secs, subtitle: subtitle) { [weak self] result in
+        overlay.show(kind: kind, seconds: secs, prep: Settings.prepSeconds, subtitle: subtitle) { [weak self] result in
             guard let self else { return }
             self.applyBreakOutcome(kind, result)
             self.statsWindow.refreshIfOpen()
@@ -2822,6 +3188,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStates(); renderStatusBar(force: true)
     }
 
+    @objc private func setWarn(_ s: NSMenuItem) {
+        Settings.warnSeconds = s.tag
+        refreshStates()
+    }
+
+    @objc private func setPrep(_ s: NSMenuItem) {
+        Settings.prepSeconds = s.tag
+        refreshStates()
+    }
+
     @objc private func setBudget(_ s: NSMenuItem) {
         Settings.dailyBudgetHours = s.tag
         refreshStates(); renderStatusBar(force: true)
@@ -2839,13 +3215,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let env = ProcessInfo.processInfo.environment
         if let raw = env["EYEGUARD_DUMP_SCHEDULE"], let secs = Int(raw) {
             let slots = StepsStore.shared.schedule(totalSeconds: secs)
-            print("长休 \(secs) 秒的分配（共 \(slots.count) 条）：")
+            print("今日重点：\(StepsStore.focusPart)　长休 \(secs) 秒分配（共 \(slots.count) 条）：")
             for slot in slots {
                 print(String(format: "  %2d. %-14@ %3d 秒", slot.index + 1,
                              StepsStore.shared.step(slot.index).title as NSString, slot.seconds))
             }
             print("合计 \(slots.reduce(0) { $0 + $1.seconds }) 秒")
             exit(0)
+        }
+        if let flow = env["EYEGUARD_DEMO_FLOW"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.beginWarning(flow == "micro" ? .micro : .rest)
+            }
         }
         if let demo = env["EYEGUARD_DEMO"] {
             let secs = Int(env["EYEGUARD_DEMO_SEC"] ?? "") ?? 6
@@ -2857,7 +3238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                            body: "自检模式：通知中心 / HUD") {}
                     return
                 }
-                self.overlay.show(kind: kind, seconds: secs,
+                self.overlay.show(kind: kind, seconds: secs, prep: 2,
                                   subtitle: "自检模式：\(secs) 秒后自动结束") { _ in
                     self.lastSample = Date()
                     self.renderStatusBar(force: true)
