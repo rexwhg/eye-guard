@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -105,11 +106,141 @@ func fmtDuration(_ s: Int) -> String {
     return m == 0 ? "\(h)小时" : "\(h)小时\(m)分"
 }
 
+// MARK: - 视觉色板与图标工具（深浅色自适应）
+
+enum Palette {
+    static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    // 用眼负荷三档语义色（浅色背景提深保对比，深色背景提亮不刺眼）
+    static let loadGreen = dynamic(
+        light: NSColor(srgbRed: 0.10, green: 0.60, blue: 0.34, alpha: 1),
+        dark: NSColor(srgbRed: 0.24, green: 0.82, blue: 0.50, alpha: 1)
+    )
+    static let loadOrange = dynamic(
+        light: NSColor(srgbRed: 0.82, green: 0.45, blue: 0.02, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.65, blue: 0.14, alpha: 1)
+    )
+    static let loadRed = dynamic(
+        light: NSColor(srgbRed: 0.82, green: 0.16, blue: 0.16, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.34, blue: 0.30, alpha: 1)
+    )
+
+    // 休息强调色：短休青绿 / 长休暖琥珀
+    static let microAccent = dynamic(
+        light: NSColor(srgbRed: 0.09, green: 0.52, blue: 0.44, alpha: 1),
+        dark: NSColor(srgbRed: 0.36, green: 0.86, blue: 0.72, alpha: 1)
+    )
+    static let restAccent = dynamic(
+        light: NSColor(srgbRed: 0.74, green: 0.46, blue: 0.07, alpha: 1),
+        dark: NSColor(srgbRed: 0.96, green: 0.74, blue: 0.33, alpha: 1)
+    )
+
+    // 全屏遮罩：深色沉静夜幕 / 浅色低眩光柔雾纸感
+    static let overlayScrim = dynamic(
+        light: NSColor(srgbRed: 0.93, green: 0.945, blue: 0.935, alpha: 0.90),
+        dark: NSColor(srgbRed: 0.045, green: 0.06, blue: 0.09, alpha: 0.88)
+    )
+    static let overlayPrimaryText = dynamic(
+        light: NSColor(srgbRed: 0.11, green: 0.14, blue: 0.16, alpha: 1),
+        dark: NSColor(srgbRed: 0.96, green: 0.97, blue: 0.98, alpha: 1)
+    )
+    static let overlaySecondaryText = dynamic(
+        light: NSColor(srgbRed: 0.33, green: 0.38, blue: 0.41, alpha: 1),
+        dark: NSColor(srgbRed: 0.70, green: 0.75, blue: 0.80, alpha: 1)
+    )
+    static let overlayTertiaryText = dynamic(
+        light: NSColor(srgbRed: 0.46, green: 0.51, blue: 0.54, alpha: 1),
+        dark: NSColor(srgbRed: 0.52, green: 0.57, blue: 0.63, alpha: 1)
+    )
+    static let overlayRingTrack = dynamic(
+        light: NSColor(srgbRed: 0.12, green: 0.18, blue: 0.20, alpha: 0.10),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.11)
+    )
+    static let overlayCardFill = dynamic(
+        light: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.66),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.055)
+    )
+    static let overlayCardBorder = dynamic(
+        light: NSColor(srgbRed: 0.10, green: 0.16, blue: 0.18, alpha: 0.10),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12)
+    )
+    static let overlayPillFill = dynamic(
+        light: NSColor(srgbRed: 0.10, green: 0.16, blue: 0.18, alpha: 0.07),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09)
+    )
+    static let overlayPrimaryBtnBg = dynamic(
+        light: NSColor(srgbRed: 0.13, green: 0.17, blue: 0.20, alpha: 0.92),
+        dark: NSColor(srgbRed: 0.94, green: 0.96, blue: 0.98, alpha: 0.94)
+    )
+    static let overlayPrimaryBtnFg = dynamic(
+        light: NSColor(srgbRed: 0.97, green: 0.98, blue: 0.98, alpha: 1),
+        dark: NSColor(srgbRed: 0.08, green: 0.10, blue: 0.14, alpha: 1)
+    )
+    static let overlaySecondaryBtnBg = dynamic(
+        light: NSColor(srgbRed: 0.10, green: 0.15, blue: 0.18, alpha: 0.05),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.07)
+    )
+    static let overlaySecondaryBtnBorder = dynamic(
+        light: NSColor(srgbRed: 0.10, green: 0.15, blue: 0.18, alpha: 0.16),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.18)
+    )
+
+    // 统计与 HUD 辅助色
+    static let cardSurface = dynamic(
+        light: NSColor(srgbRed: 0.985, green: 0.988, blue: 0.992, alpha: 1),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.045)
+    )
+    static let cardBorder = dynamic(
+        light: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.08),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.10)
+    )
+    static let tooltipSurface = dynamic(
+        light: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.97),
+        dark: NSColor(srgbRed: 0.15, green: 0.17, blue: 0.20, alpha: 0.97)
+    )
+    static let hudBorder = dynamic(
+        light: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.10),
+        dark: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+    )
+
+    static func sfSymbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor? = nil) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        var config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+        if let color {
+            config = config.applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        }
+        let img = base.withSymbolConfiguration(config) ?? base
+        img.isTemplate = (color == nil)
+        return img
+    }
+
+    static func statusDotImage(color: NSColor, diameter: CGFloat = 7.5) -> NSImage {
+        let size = NSSize(width: diameter + 2, height: 14)
+        let img = NSImage(size: size, flipped: false) { rect in
+            color.setFill()
+            let dotRect = NSRect(
+                x: (rect.width - diameter) / 2,
+                y: (rect.height - diameter) / 2,
+                width: diameter,
+                height: diameter
+            )
+            NSBezierPath(ovalIn: dotRect).fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+}
+
 func loadColor(_ ratio: Double) -> NSColor {
     switch ratio {
-    case ..<0.6: return NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.45, alpha: 1)
-    case ..<0.85: return NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.04, alpha: 1)
-    default: return NSColor(calibratedRed: 1.00, green: 0.27, blue: 0.23, alpha: 1)
+    case ..<0.6: return Palette.loadGreen
+    case ..<0.85: return Palette.loadOrange
+    default: return Palette.loadRed
     }
 }
 
@@ -844,6 +975,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var restItem: NSMenuItem!
     private var streakItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
+    private var resetRoundItem: NSMenuItem!
     private var microToggle: NSMenuItem!
     private var restToggle: NSMenuItem!
     private var sparkItem: NSMenuItem!
@@ -851,6 +983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var stepsInfoItem: NSMenuItem!
     private var presetItems: [NSMenuItem] = []
     private var schemeItems: [NSMenuItem] = []
+    private var advancedRoots: [String: NSMenuItem] = [:]
 
     private var lastBarKey = ""
 
@@ -859,7 +992,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resetRound()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        if let btn = statusItem.button {
+            btn.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            btn.imagePosition = .imageLeading
+            btn.imageHugsTitle = true
+            btn.setAccessibilityLabel("EyeGuard 用眼守护")
+        }
         buildMenu()
 
         if Settings.breakStyle != .overlay { Notifier.shared.bootstrap() }
@@ -969,10 +1107,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: 菜单
 
+    private func tabbedTitle(
+        left: String,
+        right: String,
+        leftFont: NSFont = .systemFont(ofSize: 13, weight: .regular),
+        rightFont: NSFont = .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+        leftColor: NSColor? = nil,
+        rightColor: NSColor = .secondaryLabelColor,
+        tabLocation: CGFloat = 232
+    ) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.tabStops = [NSTextTab(textAlignment: .right, location: tabLocation)]
+        let result = NSMutableAttributedString()
+        var leftAttrs: [NSAttributedString.Key: Any] = [
+            .font: leftFont,
+            .paragraphStyle: para,
+        ]
+        if let leftColor { leftAttrs[.foregroundColor] = leftColor }
+        result.append(NSAttributedString(string: left, attributes: leftAttrs))
+        if !right.isEmpty {
+            let rightAttrs: [NSAttributedString.Key: Any] = [
+                .font: rightFont,
+                .foregroundColor: rightColor,
+                .paragraphStyle: para,
+            ]
+            result.append(NSAttributedString(string: "\t" + right, attributes: rightAttrs))
+        }
+        return result
+    }
+
     private func buildMenu() {
         menu = NSMenu()
         menu.delegate = self
+        menu.minimumWidth = 264
 
+        // 状态概览
         headerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
@@ -980,33 +1149,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sparkItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         sparkItem.isEnabled = false
         menu.addItem(sparkItem)
-        menu.addItem(.separator())
-
-        microItem = NSMenuItem(title: "", action: #selector(microNow), keyEquivalent: "")
-        microItem.target = self
-        menu.addItem(microItem)
-
-        restItem = NSMenuItem(title: "", action: #selector(restNow), keyEquivalent: "")
-        restItem.target = self
-        menu.addItem(restItem)
 
         streakItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         streakItem.isEnabled = false
         menu.addItem(streakItem)
         menu.addItem(.separator())
 
-        menu.addItem(action("打开统计面板…", #selector(openStats), "s"))
-        menu.addItem(action("导出屏幕时长 CSV…", #selector(exportCSV), "e"))
-        menu.addItem(action("重置今日统计", #selector(resetToday), ""))
+        // 常用操作：立即休息与计时控制
+        microItem = action("", #selector(microNow), "", symbol: "eye")
+        menu.addItem(microItem)
+
+        restItem = action("", #selector(restNow), "", symbol: "figure.walk")
+        menu.addItem(restItem)
+
+        pauseItem = action("暂停计时", #selector(togglePause), "p", symbol: "pause.circle")
+        menu.addItem(pauseItem)
+
+        resetRoundItem = action("重置本轮计时", #selector(resetRoundAction), "r", symbol: "arrow.counterclockwise")
+        menu.addItem(resetRoundItem)
         menu.addItem(.separator())
 
-        // 方案
-        let schemeRoot = NSMenuItem(title: "方案（短休 + 长休）", action: nil, keyEquivalent: "")
+        // 统计与数据
+        menu.addItem(action("屏幕时长统计…", #selector(openStats), "s", symbol: "chart.bar"))
+        menu.addItem(action("导出屏幕时长 CSV…", #selector(exportCSV), "e", symbol: "square.and.arrow.up"))
+        menu.addItem(.separator())
+
+        // 方案与提示方式（常用配置）
+        let schemeRoot = NSMenuItem(title: "休息方案", action: nil, keyEquivalent: "")
+        schemeRoot.image = Palette.sfSymbol("slider.horizontal.3", size: 13)
         let schemeMenu = NSMenu()
         for (i, s) in schemes.enumerated() {
-            let it = NSMenuItem(
-                title: "\(s.name)　\(s.microMin)分/\(s.microSec)秒 + \(s.restMin)分/\(fmtDuration(s.restSec))",
-                action: #selector(pickScheme(_:)), keyEquivalent: "")
+            let spec = "\(s.microMin)分/\(s.microSec)秒 · \(s.restMin)分/\(fmtDuration(s.restSec))"
+            let it = NSMenuItem(title: s.name, action: #selector(pickScheme(_:)), keyEquivalent: "")
+            it.attributedTitle = tabbedTitle(left: s.name, right: spec, tabLocation: 278)
             it.tag = i
             it.target = self
             schemeMenu.addItem(it)
@@ -1015,12 +1190,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         schemeRoot.submenu = schemeMenu
         menu.addItem(schemeRoot)
 
-        // 提示方式
-        let styleRoot = NSMenuItem(title: "休息提示方式", action: nil, keyEquivalent: "")
+        let styleRoot = NSMenuItem(title: "提示方式", action: nil, keyEquivalent: "")
+        styleRoot.image = Palette.sfSymbol("bell.badge", size: 13)
         let styleMenu = NSMenu()
         let styles: [(BreakStyle, String)] = [
-            (.overlay, "全屏遮罩（强制）"),
-            (.gentle, "通知中心（温和，不抢屏）"),
+            (.overlay, "全屏遮罩（专注强制）"),
+            (.gentle, "通知中心（温和不打断）"),
             (.mixed, "混合：短休通知 + 长休全屏"),
         ]
         for (i, pair) in styles.enumerated() {
@@ -1033,10 +1208,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         styleRoot.submenu = styleMenu
         menu.addItem(styleRoot)
 
+        // 高级设置（低频细调与数据维护收拢至此，保持主菜单简洁）
+        let advRoot = NSMenuItem(title: "高级设置", action: nil, keyEquivalent: "")
+        advRoot.image = Palette.sfSymbol("gearshape", size: 13)
+        let advMenu = NSMenu()
+
         microToggle = action("启用短休（远眺）", #selector(toggleMicro), "")
         restToggle = action("启用长休（起身）", #selector(toggleRest), "")
-        menu.addItem(microToggle)
-        menu.addItem(restToggle)
+        advMenu.addItem(microToggle)
+        advMenu.addItem(restToggle)
+        advMenu.addItem(.separator())
+
+        let s1 = NSMenuItem(title: "短休间隔", action: nil, keyEquivalent: "")
+        s1.submenu = presetMenu([15, 20, 25, 30, 45], unit: "分钟", action: #selector(setMicroInterval(_:)), group: "microInt")
+        advMenu.addItem(s1)
+        advancedRoots["microInt"] = s1
+
+        let s2 = NSMenuItem(title: "短休时长", action: nil, keyEquivalent: "")
+        s2.submenu = presetMenu([20, 30, 40, 60], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
+        advMenu.addItem(s2)
+        advancedRoots["microSec"] = s2
+
+        let s3 = NSMenuItem(title: "长休间隔", action: nil, keyEquivalent: "")
+        s3.submenu = presetMenu([30, 45, 60, 90], unit: "分钟", action: #selector(setRestInterval(_:)), group: "restInt")
+        advMenu.addItem(s3)
+        advancedRoots["restInt"] = s3
+
+        let s4 = NSMenuItem(title: "长休时长", action: nil, keyEquivalent: "")
+        s4.submenu = presetMenu([180, 300, 600], unit: "秒", action: #selector(setRestBreak(_:)), group: "restSec")
+        advMenu.addItem(s4)
+        advancedRoots["restSec"] = s4
+
+        let s5 = NSMenuItem(title: "每日屏幕额度", action: nil, keyEquivalent: "")
+        s5.submenu = presetMenu([6, 8, 10, 12], unit: "小时", action: #selector(setBudget(_:)), group: "budget")
+        advMenu.addItem(s5)
+        advancedRoots["budget"] = s5
+
+        advMenu.addItem(.separator())
 
         // 拉伸指令
         let stepsRoot = NSMenuItem(title: "拉伸指令（JSON）", action: nil, keyEquivalent: "")
@@ -1049,33 +1257,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepsMenu.addItem(.separator())
         stepsMenu.addItem(stepsInfoItem)
         stepsRoot.submenu = stepsMenu
-        menu.addItem(stepsRoot)
+        advMenu.addItem(stepsRoot)
 
-        // 细调
-        let s1 = NSMenuItem(title: "短休间隔", action: nil, keyEquivalent: "")
-        s1.submenu = presetMenu([15, 20, 25, 30, 45], unit: "分钟", action: #selector(setMicroInterval(_:)), group: "microInt")
-        menu.addItem(s1)
+        advMenu.addItem(.separator())
+        advMenu.addItem(action("重置今日统计", #selector(resetToday), ""))
 
-        let s2 = NSMenuItem(title: "短休时长", action: nil, keyEquivalent: "")
-        s2.submenu = presetMenu([20, 30, 40, 60], unit: "秒", action: #selector(setMicroBreak(_:)), group: "microSec")
-        menu.addItem(s2)
+        advRoot.submenu = advMenu
+        menu.addItem(advRoot)
 
-        let s3 = NSMenuItem(title: "长休间隔", action: nil, keyEquivalent: "")
-        s3.submenu = presetMenu([30, 45, 60, 90], unit: "分钟", action: #selector(setRestInterval(_:)), group: "restInt")
-        menu.addItem(s3)
-
-        let s4 = NSMenuItem(title: "长休时长", action: nil, keyEquivalent: "")
-        s4.submenu = presetMenu([180, 300, 600], unit: "秒", action: #selector(setRestBreak(_:)), group: "restSec")
-        menu.addItem(s4)
-
-        let s5 = NSMenuItem(title: "每日屏幕额度", action: nil, keyEquivalent: "")
-        s5.submenu = presetMenu([6, 8, 10, 12], unit: "小时", action: #selector(setBudget(_:)), group: "budget")
-        menu.addItem(s5)
-
-        menu.addItem(.separator())
-        pauseItem = action("暂停计时", #selector(togglePause), "p")
-        menu.addItem(pauseItem)
-        menu.addItem(action("重置本轮计时", #selector(resetRoundAction), "r"))
         menu.addItem(.separator())
         menu.addItem(action("退出 EyeGuard", #selector(quit), "q"))
 
@@ -1083,16 +1272,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStates()
     }
 
-    private func action(_ title: String, _ sel: Selector, _ key: String) -> NSMenuItem {
+    private func action(_ title: String, _ sel: Selector, _ key: String, symbol: String? = nil) -> NSMenuItem {
         let it = NSMenuItem(title: title, action: sel, keyEquivalent: key)
         it.target = self
+        if let symbol { it.image = Palette.sfSymbol(symbol, size: 13) }
         return it
     }
 
     private func presetMenu(_ values: [Int], unit: String, action sel: Selector, group: String) -> NSMenu {
         let m = NSMenu()
         for v in values {
-            let it = NSMenuItem(title: "\(v) \(unit)", action: sel, keyEquivalent: "")
+            let label = (unit == "秒" && v >= 60) ? fmtDuration(v) : "\(v) \(unit)"
+            let it = NSMenuItem(title: label, action: sel, keyEquivalent: "")
             it.tag = v
             it.target = self
             it.representedObject = group
@@ -1114,6 +1305,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let g = it.representedObject as? String else { continue }
             it.state = (it.tag == current[g]) ? .on : .off
         }
+        advancedRoots["microInt"]?.attributedTitle = tabbedTitle(left: "短休间隔", right: "\(Settings.microIntervalMin) 分钟", tabLocation: 176)
+        advancedRoots["microSec"]?.attributedTitle = tabbedTitle(left: "短休时长", right: "\(Settings.microBreakSec) 秒", tabLocation: 176)
+        advancedRoots["restInt"]?.attributedTitle = tabbedTitle(left: "长休间隔", right: "\(Settings.restIntervalMin) 分钟", tabLocation: 176)
+        advancedRoots["restSec"]?.attributedTitle = tabbedTitle(left: "长休时长", right: fmtDuration(Settings.restBreakSec), tabLocation: 176)
+        advancedRoots["budget"]?.attributedTitle = tabbedTitle(left: "每日屏幕额度", right: "\(Settings.dailyBudgetHours) 小时", tabLocation: 176)
+
         for (i, it) in schemeItems.enumerated() {
             it.state = Settings.matches(schemes[i]) ? .on : .off
         }
@@ -1128,6 +1325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         microToggle?.state = Settings.microOn ? .on : .off
         restToggle?.state = Settings.restOn ? .on : .off
         pauseItem?.title = paused ? "继续计时" : "暂停计时"
+        pauseItem?.image = Palette.sfSymbol(paused ? "play.circle" : "pause.circle", size: 13)
         refreshMenuText()
     }
 
@@ -1135,35 +1333,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menu != nil else { return }
         let budget = max(1, Settings.dailyBudgetHours * 3600)
         let ratio = Double(stats.today) / Double(budget)
+        let pct = Int(ratio * 100)
 
-        headerItem.attributedTitle = NSAttributedString(
-            string: "今日 \(fmtDuration(stats.today)) · 额度 \(Int(ratio * 100))% · \(loadLabel(ratio))",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: loadColor(ratio),
-            ])
+        headerItem.attributedTitle = tabbedTitle(
+            left: "今日 \(fmtDuration(stats.today))",
+            right: "\(pct)% · \(loadLabel(ratio))",
+            leftFont: .systemFont(ofSize: 13, weight: .semibold),
+            rightFont: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            leftColor: .labelColor,
+            rightColor: loadColor(ratio),
+            tabLocation: 238
+        )
 
         let week = stats.recent(7)
-        sparkItem.attributedTitle = NSAttributedString(
-            string: "近 7 天 " + sparkline(week.map { $0.seconds }) + "　日均 " + fmtDuration(stats.weekTotal / 7),
-            attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-                .foregroundColor: NSColor.secondaryLabelColor,
-            ])
+        sparkItem.attributedTitle = tabbedTitle(
+            left: "近 7 天  " + sparkline(week.map { $0.seconds }),
+            right: "日均 " + fmtDuration(stats.weekTotal / 7),
+            leftFont: .monospacedSystemFont(ofSize: 11.5, weight: .regular),
+            rightFont: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+            leftColor: .secondaryLabelColor,
+            rightColor: .secondaryLabelColor,
+            tabLocation: 238
+        )
 
-        microItem.title = Settings.microOn
-            ? "远眺　还剩 \(fmtClock(microLeft))　（每 \(Settings.microIntervalMin) 分 / \(Settings.microBreakSec) 秒，点此立即远眺）"
-            : "远眺　已关闭"
-        restItem.title = Settings.restOn
-            ? "起身　还剩 \(fmtClock(restLeft))　（每 \(Settings.restIntervalMin) 分 / \(fmtDuration(Settings.restBreakSec))，点此立即拉伸）"
-            : "起身　已关闭"
-        streakItem.title = "已连续用眼 \(fmtDuration(Int(continuous)))"
+        let streakRight = paused ? "已暂停" : fmtDuration(Int(continuous))
+        streakItem.attributedTitle = tabbedTitle(
+            left: "连续用眼",
+            right: streakRight,
+            leftFont: .systemFont(ofSize: 11.5, weight: .regular),
+            rightFont: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+            leftColor: .tertiaryLabelColor,
+            rightColor: paused ? Palette.loadOrange : .secondaryLabelColor,
+            tabLocation: 238
+        )
+
+        microItem.attributedTitle = tabbedTitle(
+            left: "立即远眺",
+            right: Settings.microOn ? "剩余 \(fmtClock(microLeft))" : "已关闭",
+            rightColor: Settings.microOn ? .secondaryLabelColor : .tertiaryLabelColor,
+            tabLocation: 214
+        )
+        restItem.attributedTitle = tabbedTitle(
+            left: "立即起身拉伸",
+            right: Settings.restOn ? "剩余 \(fmtClock(restLeft))" : "已关闭",
+            rightColor: Settings.restOn ? .secondaryLabelColor : .tertiaryLabelColor,
+            tabLocation: 214
+        )
 
         let n = steps.steps.count
         if let err = steps.lastError {
-            stepsInfoItem.title = "⚠️ \(err)"
+            stepsInfoItem.title = "配置异常：\(err)"
+            stepsInfoItem.image = Palette.sfSymbol("exclamationmark.triangle", size: 12, color: Palette.loadOrange)
         } else {
-            stepsInfoItem.title = "已加载 \(n) 条指令（改完 JSON 自动生效）"
+            stepsInfoItem.title = "已加载 \(n) 条指令（修改 JSON 后自动生效）"
+            stepsInfoItem.image = nil
         }
     }
 
@@ -1178,31 +1401,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let budget = max(1, Settings.dailyBudgetHours * 3600)
         let ratio = Double(stats.today) / Double(budget)
         let pct = Int(ratio * 100)
+        let tier = ratio < 0.6 ? 0 : (ratio < 0.85 ? 1 : 2)
+        let mode = overlay.isShowing ? 2 : (paused ? 1 : 0)
 
-        let text: String
-        let color: NSColor
-        if overlay.isShowing {
-            text = "🌿 休息中"
-            color = NSColor.secondaryLabelColor
-        } else if paused {
-            text = "⏸ \(pct)%"
-            color = NSColor.secondaryLabelColor
-        } else {
-            text = "● \(pct)%"
-            color = loadColor(ratio)
-        }
-
-        let key = "\(text)|\(pct)|\(ratio < 0.6 ? 0 : (ratio < 0.85 ? 1 : 2))"
+        let key = "\(mode)|\(pct)|\(tier)"
         guard force || key != lastBarKey else { return }
         lastBarKey = key
 
-        statusItem.button?.attributedTitle = NSAttributedString(string: text, attributes: [
+        guard let button = statusItem.button else { return }
+
+        if overlay.isShowing {
+            button.image = Palette.sfSymbol("eye.slash.fill", size: 11.5, weight: .medium, color: Palette.microAccent)
+            button.attributedTitle = NSAttributedString(string: " 休息中", attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ])
+            button.toolTip = "EyeGuard · 正在休息"
+            button.setAccessibilityValue("正在休息")
+            return
+        }
+
+        let fg: NSColor
+        if paused {
+            fg = .secondaryLabelColor
+            button.image = Palette.sfSymbol("pause.circle.fill", size: 11.5, weight: .medium, color: .secondaryLabelColor)
+        } else {
+            fg = loadColor(ratio)
+            button.image = Palette.statusDotImage(color: fg, diameter: 7.5)
+        }
+
+        let title = NSMutableAttributedString(string: " \(pct)", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: color,
+            .foregroundColor: fg,
         ])
-        statusItem.button?.toolTip =
-            "今日屏幕 \(fmtDuration(stats.today)) / \(Settings.dailyBudgetHours) 小时（\(pct)%）\n"
-            + "远眺还剩 \(fmtClock(microLeft)) · 起身还剩 \(fmtClock(restLeft))"
+        title.append(NSAttributedString(string: "%", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+            .foregroundColor: fg.withAlphaComponent(0.82),
+            .kern: 0.2,
+        ]))
+        button.attributedTitle = title
+
+        var tipLines = [
+            paused
+                ? "EyeGuard · 已暂停（今日 \(fmtDuration(stats.today)) / \(Settings.dailyBudgetHours)h）"
+                : "EyeGuard · 今日 \(fmtDuration(stats.today)) / \(Settings.dailyBudgetHours)h（\(loadLabel(ratio))）"
+        ]
+        var nextParts: [String] = []
+        if Settings.microOn { nextParts.append("远眺 \(fmtClock(microLeft))") }
+        if Settings.restOn { nextParts.append("起身 \(fmtClock(restLeft))") }
+        if !nextParts.isEmpty && !paused {
+            tipLines.append("下次提醒：" + nextParts.joined(separator: " · "))
+        }
+        button.toolTip = tipLines.joined(separator: "\n")
+        button.setAccessibilityValue(
+            paused
+                ? "计时已暂停，今日屏幕使用 \(pct)%"
+                : "今日屏幕使用 \(pct)%，负荷\(loadLabel(ratio))"
+        )
     }
 
     // MARK: 触发休息
