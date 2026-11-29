@@ -67,7 +67,7 @@ xattr -dr com.apple.quarantine /Applications/EyeGuard.app
 需要 Xcode Command Line Tools（`xcode-select --install`）。
 
 ```bash
-git clone https://github.com/RexWHuang/eye-guard.git
+git clone https://github.com/rexwhg/eye-guard.git
 cd eye-guard
 ./build.sh                 # 产出 dist/EyeGuard.app 与 dist/EyeGuard-1.0.0.dmg
 open dist/EyeGuard.app
