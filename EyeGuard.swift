@@ -1649,9 +1649,9 @@ final class HUDBanner: NSObject {
     /// 预告倒计时：横幅里每秒递减，到点自动开始
     func countdown(kind: BreakKind, seconds: Int, title: String, body: String,
                    onStart: @escaping () -> Void, onCancel: @escaping () -> Void) {
-        self.onCancel = onCancel
         let deadline = Date().addingTimeInterval(Double(seconds))
         let field = show(kind: kind, title: title, body: "\(body) · \(seconds) 秒后开始", onOpen: onStart)
+        self.onCancel = onCancel
         closeTimer?.invalidate()
         closeTimer = nil
 
@@ -1688,7 +1688,9 @@ final class HUDBanner: NSObject {
               anchor: Anchor = .topRight,
               onOpen: @escaping () -> Void,
               onDefer: (() -> Void)? = nil) -> NSTextField? {
+        let previousCancel = self.onCancel
         close(animated: false)
+        previousCancel?()
         self.onOpen = onOpen
         self.onDefer = onDefer
         guard let screen = NSScreen.main else { return nil }
@@ -1795,7 +1797,7 @@ final class HUDBanner: NSObject {
             p.animator().setFrame(targetFrame, display: true)
         }
 
-        let timer = Timer(timeInterval: 12, repeats: false) { [weak self] _ in self?.close(animated: true) }
+        let timer = Timer(timeInterval: 12, repeats: false) { [weak self] _ in self?.closeTapped() }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         closeTimer = timer
@@ -1813,9 +1815,11 @@ final class HUDBanner: NSObject {
     }
 
     /// 提示型浮窗：隐藏按钮，只留文字
-    func hideActions() {
+    func hideActions(persistent: Bool = false) {
         for b in actionButtons { b.isHidden = true }
         closeTimer?.invalidate()
+        closeTimer = nil
+        guard !persistent else { return }
         let t = Timer(timeInterval: 3.5, repeats: false) { [weak self] _ in self?.close(animated: true) }
         t.tolerance = 0.4
         RunLoop.main.add(t, forMode: .common)
@@ -1838,7 +1842,10 @@ final class HUDBanner: NSObject {
 
     func close(animated: Bool = true) {
         closeTimer?.invalidate(); closeTimer = nil
+        countdownTimer?.invalidate(); countdownTimer = nil
         onOpen = nil
+        onCancel = nil
+        onDefer = nil
         guard let closingPanel = panel else { return }
         panel = nil
         guard animated else {
@@ -1940,9 +1947,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// 一次性提示（离座回来、手动记一次休息等）
-    func toast(title: String, body: String) {
+    func toast(title: String, body: String, persistent: Bool = false) {
         hud.show(kind: .micro, title: title, body: body, anchor: .topCenter, onOpen: {})
-        hud.hideActions()
+        hud.hideActions(persistent: persistent)
     }
 
     /// 休息前预告：横幅倒计时（通知中心没法倒计时，所以预告统一走 HUD）
@@ -3269,7 +3276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sampleTimer = nil
             startAwayTicker()
             Notifier.shared.toast(title: "已记录离座 · 计时暂停",
-                                  body: "去厕所 / 接水 / 走开都算；回来点「回到工位」，这段会自动抵扣疲劳")
+                                  body: "去厕所 / 接水 / 走开都算；回来点「回到工位」，这段会自动抵扣疲劳", persistent: true)
         }
         refreshStates()
         renderStatusBar(force: true)
