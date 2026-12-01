@@ -1,13 +1,18 @@
 """Exercise reminder timing and AppKit banners without changing user data."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 source = (Path(__file__).resolve().parents[1] / 'EyeGuard.swift').read_text()
 source = source[:source.index('\nlet app = NSApplication.shared')]
 timer = next(line.strip() for line in source.splitlines() if 'let timer = Timer(timeInterval: 12,' in line)
-source = source.replace('.appendingPathComponent("EyeGuard", isDirectory: true)',
-                        '.appendingPathComponent("EyeGuard-test-" + String(ProcessInfo.processInfo.processIdentifier), isDirectory: true)')
+support_dir = '''fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("EyeGuard", isDirectory: true)'''
+if source.count(support_dir) != 1:
+    raise SystemExit('Could not isolate EyeGuard test data')
+source = source.replace(support_dir, '''URL(fileURLWithPath:
+        ProcessInfo.processInfo.environment["EYEGUARD_TEST_DATA"]!, isDirectory: true)''')
 source += '''
 extension HUDBanner {
     func regression() {
@@ -114,10 +119,10 @@ banner.regression()
 let delegate = AppDelegate()
 delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 delegate.reminderRegression()
-try FileManager.default.removeItem(at: appSupportDir())
 '''.replace('TIMER', timer)
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory)
     (path / 'test.swift').write_text(source)
     subprocess.run(['swiftc', str(path / 'test.swift'), '-o', str(path / 'test'), '-framework', 'AppKit'], check=True)
-    subprocess.run([str(path / 'test')], check=True)
+    subprocess.run([str(path / 'test')], check=True,
+                   env={**os.environ, 'EYEGUARD_TEST_DATA': str(path / 'data')})
