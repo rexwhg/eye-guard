@@ -403,15 +403,6 @@ final class StatsStore {
     }
 }
 
-// MARK: - 空闲检测
-
-enum SystemState {
-    static func idleSeconds() -> TimeInterval {
-        guard let any = CGEventType(rawValue: ~0) else { return 0 }
-        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
-    }
-}
-
 // MARK: - 拉伸指令（可编辑 JSON）
 
 struct StretchStep: Codable {
@@ -1817,6 +1808,7 @@ final class HUDBanner: NSObject {
     /// 提示型浮窗：隐藏按钮，只留文字
     func hideActions(persistent: Bool = false) {
         for b in actionButtons { b.isHidden = true }
+        panel?.ignoresMouseEvents = true
         closeTimer?.invalidate()
         closeTimer = nil
         guard !persistent else { return }
@@ -1871,6 +1863,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private var didBootstrap = false
     private var pendingOpen: [String: () -> Void] = [:]
     private let hud = HUDBanner()
+
+    var isHUDVisible: Bool { hud.isVisible }
 
     /// 只有作为 .app 运行时才用 UNUserNotificationCenter（裸二进制会抛异常）
     private var bundled: Bool { Bundle.main.bundleIdentifier != nil }
@@ -1946,7 +1940,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         hud.setCancelHandler(onCancel)
     }
 
-    /// 一次性提示（离座回来、手动记一次休息等）
+    /// 无按钮提示（离座、眨眼、手动记一次休息等）
     func toast(title: String, body: String, persistent: Bool = false) {
         hud.show(kind: .micro, title: title, body: body, anchor: .topCenter, onOpen: {})
         hud.hideActions(persistent: persistent)
@@ -2584,13 +2578,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var microLeft: Double = 0
     private var restLeft: Double = 0
     private var continuous: Double = 0
+    private let blinkInterval: TimeInterval = 600
+    private var blinkElapsed: TimeInterval = 0
 
     private var paused = false
-    private var idleHandled = false
     private var lastSample = Date()
 
     private var sampleTimer: Timer?
-    private var asleep = false
+    private var sleepReasons: Set<Notification.Name> = []
+    private var sleepStartedAt: Date?
+    private var asleep: Bool { !sleepReasons.isEmpty }
     private var breakPending = false
     private var awaySince: Date?
     private var awayTicker: Timer?
@@ -2664,6 +2661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         microLeft = Double(Settings.microIntervalMin * 60)
         restLeft = Double(Settings.restIntervalMin * 60)
         continuous = 0
+        blinkElapsed = 0
     }
 
     private func scheduleSample() {
@@ -2690,23 +2688,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dt = min(max(now.timeIntervalSince(lastSample), 0), 30)
         lastSample = now
 
-        if overlay.isShowing || breakPending || awaySince != nil { return }
-
-        let idle = SystemState.idleSeconds()
-        if idle > Double(Settings.idleResetSec) {
-            if !idleHandled {
-                idleHandled = true
-                resetRound()
-                renderStatusBar()
-            }
-            return
-        }
-        idleHandled = false
-
-        guard !paused else { return }
+        guard !asleep, !paused, awaySince == nil, !overlay.isShowing, !breakPending else { return }
 
         stats.add(seconds: dt)
         continuous += dt
+        blinkElapsed += dt
 
         if Settings.restOn {
             restLeft -= dt
@@ -2716,6 +2702,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             microLeft -= dt
             if microLeft <= 0 { fireBreak(.micro); return }
         }
+        if blinkElapsed >= blinkInterval, !Notifier.shared.isHUDVisible {
+            blinkElapsed = 0
+            Notifier.shared.toast(title: "轻轻眨几下眼", body: "放松一下，然后继续手头的事。")
+        }
         renderStatusBar()
     }
 
@@ -2723,29 +2713,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func registerSleepObservers() {
         let nc = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.screensDidSleepNotification,
-                     NSWorkspace.willSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification] {
-            nc.addObserver(self, selector: #selector(systemSleeping), name: name, object: nil)
-        }
-        for name in [NSWorkspace.screensDidWakeNotification,
-                     NSWorkspace.didWakeNotification,
-                     NSWorkspace.sessionDidBecomeActiveNotification] {
-            nc.addObserver(self, selector: #selector(systemWoke), name: name, object: nil)
+        let transitions: [(Notification.Name, Notification.Name)] = [
+            (NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
+            (NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
+            (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+        ]
+        for (sleep, wake) in transitions {
+            nc.addObserver(forName: sleep, object: nil, queue: .main) { [weak self] _ in
+                self?.systemSleeping(reason: sleep)
+            }
+            nc.addObserver(forName: wake, object: nil, queue: .main) { [weak self] _ in
+                self?.systemWoke(reason: sleep)
+            }
         }
     }
 
-    @objc private func systemSleeping() {
-        asleep = true
+    private func systemSleeping(reason: Notification.Name) {
+        guard sleepReasons.insert(reason).inserted, sleepReasons.count == 1 else { return }
+        sleepStartedAt = Date()
         sampleTimer?.invalidate()
         sampleTimer = nil
         stats.save()
     }
 
-    @objc private func systemWoke() {
-        guard asleep else { return }
-        asleep = false
-        resetRound()
+    private func systemWoke(reason: Notification.Name) {
+        guard sleepReasons.remove(reason) != nil, !asleep else { return }
+        if let start = sleepStartedAt, Date().timeIntervalSince(start) >= Double(Settings.idleResetSec) {
+            resetRound()
+        }
+        sleepStartedAt = nil
         lastSample = Date()
         scheduleSample()
         renderStatusBar(force: true)
@@ -3190,6 +3186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: 触发休息
 
     private func fireBreak(_ kind: BreakKind) {
+        guard !asleep, awaySince == nil, !breakPending, !overlay.isShowing else { return }
+        blinkElapsed = 0
         switch Settings.breakStyle {
         case .edge:
             presentEdge(kind)
@@ -3301,6 +3299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 自然断点：写完一段代码顺手远眺一下，手动重置计时
     @objc private func markRested() {
+        guard awaySince == nil else { return }
+        blinkElapsed = 0
         microLeft = Double(Settings.microIntervalMin * 60)
         continuous = max(0, continuous - 120)
         restLeft = min(Double(Settings.restIntervalMin * 60), restLeft + 60)
@@ -3352,6 +3352,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func presentOverlay(_ kind: BreakKind) {
+        guard !asleep, awaySince == nil else {
+            scheduleSample()
+            return
+        }
         let secs = kind == .micro ? Settings.microBreakSec : Settings.restBreakSec
         let subtitle = kind == .micro
             ? "不用起身：抬头看绿植 / 天空 / 6 米外，喝口水，顺手调一下坐姿"
