@@ -2583,6 +2583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var paused = false
     private var lastSample = Date()
+    private var wasScreenBlack = false
 
     private var sampleTimer: Timer?
     private var sleepReasons: Set<Notification.Name> = []
@@ -2690,6 +2691,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         guard !asleep, !paused, awaySince == nil, !overlay.isShowing, !breakPending else { return }
 
+        let screenBlack = Self.isScreenOutputBlack()
+        let previousScreenBlack = wasScreenBlack
+        wasScreenBlack = screenBlack
+        guard !screenBlack, !previousScreenBlack else { return }
+
         stats.add(seconds: dt)
         continuous += dt
         blinkElapsed += dt
@@ -2707,6 +2713,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Notifier.shared.toast(title: "轻轻眨几下眼", body: "放松一下，然后继续手头的事。")
         }
         renderStatusBar()
+    }
+
+    // BlackScreen clears the gamma tables without putting the displays to sleep.
+    private static func isScreenOutputBlack() -> Bool {
+        let screens = NSScreen.screens
+        return !screens.isEmpty && screens.allSatisfy { screen in
+            guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+                return false
+            }
+            let capacity = CGDisplayGammaTableCapacity(id)
+            guard capacity > 0 else { return false }
+            var red = [CGGammaValue](repeating: 0, count: Int(capacity))
+            var green = red
+            var blue = red
+            var count: UInt32 = 0
+            guard CGGetDisplayTransferByTable(id, capacity, &red, &green, &blue, &count) == .success,
+                  count > 0 else { return false }
+            return red.prefix(Int(count)).allSatisfy { $0 == 0 }
+                && green.prefix(Int(count)).allSatisfy { $0 == 0 }
+                && blue.prefix(Int(count)).allSatisfy { $0 == 0 }
+        }
     }
 
     // MARK: 睡眠 / 锁屏
@@ -2819,6 +2846,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // 统计与数据
         menu.addItem(action("屏幕时长统计…", #selector(openStats), "s", symbol: "chart.bar"))
+        menu.addItem(action("重新计时（仅今天）", #selector(resetToday), "", symbol: "arrow.counterclockwise"))
         menu.addItem(action("导出屏幕时长 CSV…", #selector(exportCSV), "e", symbol: "square.and.arrow.up"))
         menu.addItem(.separator())
 
@@ -2936,9 +2964,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepsMenu.addItem(stepsInfoItem)
         stepsRoot.submenu = stepsMenu
         advMenu.addItem(stepsRoot)
-
-        advMenu.addItem(.separator())
-        advMenu.addItem(action("重置今日统计", #selector(resetToday), ""))
 
         advRoot.submenu = advMenu
         menu.addItem(advRoot)
@@ -3513,6 +3538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func resetToday() {
+        lastSample = Date()
         stats.resetToday()
         statsWindow.refreshIfOpen()
         renderStatusBar(force: true)

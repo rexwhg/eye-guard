@@ -1,6 +1,7 @@
 """Exercise reminder timing and AppKit banners without changing user data."""
 from pathlib import Path
 import os
+import json
 import subprocess
 import tempfile
 
@@ -46,6 +47,52 @@ extension HUDBanner {
     }
 }
 extension AppDelegate {
+    func screenStatisticsRegression() throws {
+        func advance() {
+            lastSample = Date().addingTimeInterval(-20)
+            sample()
+        }
+
+        advance()
+        precondition(stats.today == 20 && continuous >= 20)
+        if let path = ProcessInfo.processInfo.environment["EYEGUARD_TEST_BLACKSCREEN_CTL"] {
+            func blackout(_ action: String) throws {
+                let control = Process()
+                control.executableURL = URL(fileURLWithPath: path)
+                control.arguments = [action]
+                try control.run()
+                control.waitUntilExit()
+                Thread.sleep(forTimeInterval: 0.6)
+                precondition(control.terminationStatus == 0)
+            }
+            defer { try? blackout("exit") }
+            try blackout("enter")
+            let timers = [continuous, blinkElapsed, microLeft, restLeft]
+            if !Self.isScreenOutputBlack() {
+                try blackout("exit")
+                preconditionFailure("BlackScreen did not black out all displays")
+            }
+            advance()
+            advance()
+            try blackout("exit")
+            advance() // Discard the sample spanning the end of the blackout.
+            precondition(stats.today == 20 && [continuous, blinkElapsed, microLeft, restLeft] == timers)
+            advance()
+            precondition(stats.today == 40)
+            print("PASS: real BlackScreen freezes statistics and reminders, display restore resumes them")
+        }
+
+        let reset = menu.items.first { $0.title == "重新计时（仅今天）" }!
+        let resetAt = Date()
+        precondition(NSApp.sendAction(reset.action!, to: reset.target, from: reset))
+        precondition(stats.today == 0 && lastSample >= resetAt)
+        let stored = try JSONDecoder().decode([String: Int].self,
+            from: Data(contentsOf: appSupportDir().appendingPathComponent("stats.json")))
+        precondition(stored[StatsStore.key()] == 0 && stored["2000-01-01"] == 123)
+        resetRound()
+        print("PASS: main menu resets only today's screen statistics")
+    }
+
     func reminderRegression() {
         func advance(_ seconds: Double) {
             lastSample = Date().addingTimeInterval(-seconds)
@@ -118,11 +165,15 @@ let banner = HUDBanner()
 banner.regression()
 let delegate = AppDelegate()
 delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+try delegate.screenStatisticsRegression()
 delegate.reminderRegression()
 '''.replace('TIMER', timer)
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory)
     (path / 'test.swift').write_text(source)
     subprocess.run(['swiftc', str(path / 'test.swift'), '-o', str(path / 'test'), '-framework', 'AppKit'], check=True)
+    data = path / 'data'
+    data.mkdir()
+    (data / 'stats.json').write_text(json.dumps({'2000-01-01': 123}))
     subprocess.run([str(path / 'test')], check=True,
-                   env={**os.environ, 'EYEGUARD_TEST_DATA': str(path / 'data')})
+                   env={**os.environ, 'EYEGUARD_TEST_DATA': str(data)})
