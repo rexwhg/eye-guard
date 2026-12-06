@@ -2,12 +2,11 @@ import AppKit
 import Foundation
 import QuartzCore
 import UniformTypeIdentifiers
-import UserNotifications
 
 // ============================================================
 //  EyeGuard — 原生 macOS 用眼守护
 //  短休（远眺）+ 长休（起身）独立配置 · 拉伸指令可编辑 JSON
-//  全屏遮罩 / 通知中心温和模式 · 多显示器覆盖 · 屏幕时长统计 + CSV 导出
+//  全屏遮罩 / 居中浮窗 · 多显示器覆盖 · 屏幕时长统计 + CSV 导出
 //  低功耗：自适应采样 / wall-clock 增量 / 睡眠停摆 / 按需重绘
 //  零依赖 · 不联网 · 无订阅
 // ============================================================
@@ -35,8 +34,8 @@ let schemes: [Scheme] = [
 enum BreakStyle: String {
     case edge      // 屏幕边缘微光 + 轻提示音（默认，最不侵入）
     case overlay   // 全屏遮罩（强制）
-    case gentle    // 通知中心（温和，不抢屏）
-    case mixed     // 短休通知 + 长休全屏
+    case gentle    // 居中浮窗（温和）
+    case mixed     // 短休浮窗 + 长休全屏
 }
 
 // MARK: - 设置
@@ -1593,7 +1592,7 @@ final class EdgeGlow {
     var isShowing: Bool { !windows.isEmpty }
 }
 
-// MARK: - 温和模式：通知中心 + HUD 兜底
+// MARK: - 顶部居中提醒浮窗
 
 final class HUDContainerView: NSVisualEffectView {
     weak var iconBadge: NSView?
@@ -1671,12 +1670,9 @@ final class HUDBanner: NSObject {
         cb?()
     }
 
-    enum Anchor { case topRight, topCenter }
-
     @discardableResult
     func show(kind: BreakKind = .micro, title: String, body: String,
               deferTitle: String? = nil,
-              anchor: Anchor = .topRight,
               onOpen: @escaping () -> Void,
               onDefer: (() -> Void)? = nil) -> NSTextField? {
         let previousCancel = self.onCancel
@@ -1686,22 +1682,14 @@ final class HUDBanner: NSObject {
         self.onDefer = onDefer
         guard let screen = NSScreen.main else { return nil }
         let size = NSSize(width: 368, height: 112)
-        let vf = screen.visibleFrame
-        let x: CGFloat = anchor == .topCenter
-            ? vf.midX - size.width / 2
-            : vf.maxX - size.width - 16
-        let targetFrame = NSRect(
-            x: x,
-            y: vf.maxY - size.height - 12,
+        let frame = NSRect(
+            x: screen.frame.midX - size.width / 2,
+            y: screen.visibleFrame.maxY - size.height - 12,
             width: size.width,
             height: size.height
         )
-        // 中上从上方落下，右上从右侧滑入
-        let startFrame = anchor == .topCenter
-            ? targetFrame.offsetBy(dx: 0, dy: 14)
-            : targetFrame.offsetBy(dx: 18, dy: 0)
 
-        let p = NSPanel(contentRect: startFrame,
+        let p = NSPanel(contentRect: frame,
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.level = .statusBar
@@ -1785,7 +1773,6 @@ final class HUDBanner: NSObject {
             ctx.duration = 0.24
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             p.animator().alphaValue = 1
-            p.animator().setFrame(targetFrame, display: true)
         }
 
         let timer = Timer(timeInterval: 12, repeats: false) { [weak self] _ in self?.closeTapped() }
@@ -1844,89 +1831,25 @@ final class HUDBanner: NSObject {
             closingPanel.orderOut(nil)
             return
         }
-        let endFrame = closingPanel.frame.offsetBy(dx: 12, dy: 0)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             closingPanel.animator().alphaValue = 0
-            closingPanel.animator().setFrame(endFrame, display: true)
         }, completionHandler: {
             closingPanel.orderOut(nil)
         })
     }
 }
 
-final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+final class Notifier {
     static let shared = Notifier()
 
-    private var authorized = false
-    private var didBootstrap = false
-    private var pendingOpen: [String: () -> Void] = [:]
     private let hud = HUDBanner()
 
     var isHUDVisible: Bool { hud.isVisible }
 
-    /// 只有作为 .app 运行时才用 UNUserNotificationCenter（裸二进制会抛异常）
-    private var bundled: Bool { Bundle.main.bundleIdentifier != nil }
-
-    var notificationAvailable: Bool { bundled && authorized }
-
-    func bootstrap() {
-        guard bundled, !didBootstrap else { return }
-        didBootstrap = true
-        let center = UNUserNotificationCenter.current()
-        center.delegate = self
-        let cat = UNNotificationCategory(
-            identifier: "EYEGUARD_BREAK",
-            actions: [
-                UNNotificationAction(identifier: "OPEN", title: "现在休息", options: [.foreground]),
-                UNNotificationAction(identifier: "SKIP", title: "跳过", options: []),
-            ],
-            intentIdentifiers: [], options: [])
-        center.setNotificationCategories([cat])
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] ok, _ in
-            DispatchQueue.main.async { self?.authorized = ok }
-        }
-    }
-
     func notify(kind: BreakKind, title: String, body: String, onOpen: @escaping () -> Void) {
-        let key = kind == .micro ? "micro" : "rest"
-        pendingOpen[key] = onOpen
-
-        guard notificationAvailable else {
-            hud.show(kind: kind, title: title, body: body, onOpen: onOpen)
-            return
-        }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        content.categoryIdentifier = "EYEGUARD_BREAK"
-        content.userInfo = ["kind": key]
-        let req = UNNotificationRequest(
-            identifier: "eyeguard-\(key)-\(Int(Date().timeIntervalSince1970))",
-            content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(req)
-    }
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                willPresent notification: UNNotification,
-                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
-    }
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                didReceive response: UNNotificationResponse,
-                                withCompletionHandler completionHandler: @escaping () -> Void) {
-        let key = (response.notification.request.content.userInfo["kind"] as? String) ?? "micro"
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if response.actionIdentifier != "SKIP" {
-                self.pendingOpen[key]?()
-            }
-            self.pendingOpen[key] = nil
-        }
-        completionHandler()
+        hud.show(kind: kind, title: title, body: body, onOpen: onOpen)
     }
 
     /// 边缘微光模式的配套浮窗：现在休息 / 延后 N 分钟 / 忽略
@@ -1942,11 +1865,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// 无按钮提示（离座、眨眼、手动记一次休息等）
     func toast(title: String, body: String, persistent: Bool = false) {
-        hud.show(kind: .micro, title: title, body: body, anchor: .topCenter, onOpen: {})
+        hud.show(kind: .micro, title: title, body: body, onOpen: {})
         hud.hideActions(persistent: persistent)
     }
 
-    /// 休息前预告：横幅倒计时（通知中心没法倒计时，所以预告统一走 HUD）
+    /// 休息前预告：浮窗倒计时
     func warn(kind: BreakKind, seconds: Int, title: String, body: String,
               onStart: @escaping () -> Void, onCancel: @escaping () -> Void) {
         hud.countdown(kind: kind, seconds: seconds, title: title, body: body,
@@ -2634,7 +2557,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         buildMenu()
 
-        if Settings.breakStyle == .gentle || Settings.breakStyle == .mixed { Notifier.shared.bootstrap() }
         registerSleepObservers()
 
         lastSample = Date()
@@ -2872,8 +2794,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let styles: [(BreakStyle, String)] = [
             (.edge, "边缘微光 + 轻提示音（推荐）"),
             (.overlay, "全屏遮罩（专注强制）"),
-            (.gentle, "通知中心（温和不打断）"),
-            (.mixed, "混合：短休通知 + 长休全屏"),
+            (.gentle, "顶部居中浮窗（温和）"),
+            (.mixed, "混合：短休浮窗 + 长休全屏"),
         ]
         for (i, pair) in styles.enumerated() {
             let it = NSMenuItem(title: pair.1, action: #selector(pickStyle(_:)), keyEquivalent: "")
@@ -3338,7 +3260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               body: "远眺计时重置，疲劳 -2 分钟（哪怕没到整点也算数）")
     }
 
-    /// 弹出前的预告：右上角横幅倒计时，不抢屏幕
+    /// 弹出前的预告：顶部居中浮窗倒计时，不抢焦点
     private func beginWarning(_ kind: BreakKind) {
         let warn = max(0, Settings.warnSeconds)
         guard warn > 0 else { presentOverlay(kind); return }
@@ -3460,7 +3382,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let styles: [BreakStyle] = [.edge, .overlay, .gentle, .mixed]
         guard styles.indices.contains(sender.tag) else { return }
         Settings.breakStyle = styles[sender.tag]
-        if Settings.breakStyle == .gentle || Settings.breakStyle == .mixed { Notifier.shared.bootstrap() }
         refreshStates()
     }
 
@@ -3633,7 +3554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let kind: BreakKind = demo == "micro" ? .micro : .rest
                 if demo == "gentle" {
                     Notifier.shared.notify(kind: .micro, title: "该远眺 20 秒了",
-                                           body: "自检模式：通知中心 / HUD") {}
+                                           body: "自检模式：顶部居中浮窗") {}
                     return
                 }
                 self.overlay.show(kind: kind, seconds: secs, prep: 2,

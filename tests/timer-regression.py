@@ -100,11 +100,18 @@ extension AppDelegate {
         }
 
         func banner(_ title: String) -> NSPanel? {
-            NSApp.windows.compactMap { $0 as? NSPanel }.first { panel in
+            let panel = NSApp.windows.compactMap { $0 as? NSPanel }.first { panel in
                 panel.isVisible && panel.contentView?.subviews.contains {
                     ($0 as? NSTextField)?.stringValue == title
                 } == true
             }
+            if let panel {
+                let screen = panel.screen!
+                precondition(abs(panel.frame.midX - screen.frame.midX) <= 1 &&
+                             abs(screen.visibleFrame.maxY - panel.frame.maxY - 12) <= 1,
+                             "Banner is not centered near the top: \\(title)")
+            }
+            return panel
         }
 
         let sleep = NSWorkspace.screensDidSleepNotification
@@ -131,18 +138,19 @@ extension AppDelegate {
         advance(30)
         let blink = banner("轻轻眨几下眼")
         precondition(blink?.ignoresMouseEvents == true && !breakPending && blinkElapsed == 0)
-        if let path = ProcessInfo.processInfo.environment["EYEGUARD_TEST_HUD_PNG"],
-           let view = blink?.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
-        }
         RunLoop.main.run(until: Date().addingTimeInterval(4.5))
         precondition(banner("轻轻眨几下眼") == nil && !breakPending)
 
         blinkElapsed = 580
         microLeft = 20
         advance(30)
-        precondition(breakPending && banner("眼睛该歇 20 秒") != nil && blinkElapsed == 0)
+        let shortBreak = banner("眼睛该歇 20 秒")
+        precondition(breakPending && shortBreak != nil && blinkElapsed == 0)
+        if let path = ProcessInfo.processInfo.environment["EYEGUARD_TEST_HUD_PNG"],
+           let view = shortBreak?.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+        }
         Notifier.shared.dismissHUD()
         breakPending = false
         blinkElapsed = 580
@@ -154,6 +162,25 @@ extension AppDelegate {
         systemWoke(reason: lock)
         precondition(continuous == 0 && microLeft == 2400 && restLeft == 4800)
         print("PASS: 10-minute blink HUD, away, lock/wake, and 40/80-minute reminder priority")
+
+        var settings = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        settings["warnSeconds"] = 5
+        let cases: [(String, BreakKind, String)] = [
+            ("gentle", .micro, "该远眺 20 秒了"), ("gentle", .rest, "该起来动一下了"),
+            ("mixed", .micro, "该远眺 20 秒了"), ("mixed", .rest, "5 秒后起身拉伸"),
+            ("overlay", .micro, "5 秒后远眺"),
+        ]
+        for (style, kind, title) in cases {
+            UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+            settings["breakStyle"] = style
+            UserDefaults.standard.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+            breakPending = false
+            fireBreak(kind)
+            precondition(banner(title) != nil, "Missing \\(style) banner: \\(title)")
+            Notifier.shared.dismissHUD()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        }
+        print("PASS: top-centered edge, gentle, mixed, pre-break, blink, and away banners")
     }
 }
 let testApp = NSApplication.shared
